@@ -1,4 +1,4 @@
-import { assertLiveModeApproved, resolveAppMode } from "./core/mode.js";
+import { assertLiveModeApproved, isWebhookAuthorized, resolveAppMode } from "./core/mode.js";
 import { handleUpdate } from "./bot/handlers.js";
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), {
@@ -51,7 +51,7 @@ export default {
     }
 
     const suppliedSecret = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
-    if (!env.TELEGRAM_WEBHOOK_SECRET || suppliedSecret !== env.TELEGRAM_WEBHOOK_SECRET) {
+    if (!isWebhookAuthorized(env, suppliedSecret)) {
       return json({ ok: false, error: "UNAUTHORIZED_WEBHOOK" }, 401);
     }
 
