@@ -1,0 +1,19 @@
+name = "nexora-telegram-bot-test"
+main = "src/index.js"
+compatibility_date = "2026-12-02"
+workers_dev = true
+
+[vars]
+APP_MODE = "sandbox"
+TELEGRAM_CHANNEL_ID = "@EXORA6"
+PAGLU_API_BASE = "https://lootpaglu.in"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "nexora-sandbox"
+# Replace this value with the real nexora-sandbox D1 database ID from Cloudflare.
+database_id = "REPLACE_WITH_SANDBOX_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[observability]
+enabled = true

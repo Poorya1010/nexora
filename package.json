@@ -1,0 +1,19 @@
+{
+  "name": "nexora-telegram-shop",
+  "version": "0.1.5",
+  "private": true,
+  "type": "module",
+  "description": "NEXORA | نکسورا — Telegram digital goods shop on Cloudflare Workers and D1",
+  "scripts": {
+    "test": "node --test",
+    "dev:sandbox": "wrangler dev",
+    "deploy:sandbox": "wrangler deploy",
+    "db:migrate:local": "wrangler d1 migrations apply DB --local",
+    "db:migrate:remote": "wrangler d1 migrations apply DB --remote",
+    "deploy:live": "wrangler deploy --env live",
+    "db:migrate:live": "wrangler d1 migrations apply DB --remote --env live"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

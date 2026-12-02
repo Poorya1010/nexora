@@ -1,0 +1,13 @@
+# Copy to .dev.vars locally. Never commit real values.
+TELEGRAM_BOT_TOKEN=
+TELEGRAM_WEBHOOK_SECRET=
+ADMIN_TELEGRAM_ID=
+PAGLU_API_KEY=
+# Keep sandbox as default. Live requires a separate explicit approval secret.
+APP_MODE=sandbox
+LIVE_MODE_APPROVED=
+TELEGRAM_CHANNEL_ID=@EXORA6
+PAGLU_API_BASE=https://lootpaglu.in
+
+# Set YES only after confirming the Telegram account that owns this bot has Premium.
+TELEGRAM_OWNER_PREMIUM=NO
