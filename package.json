@@ -1,6 +1,6 @@
 {
   "name": "nexora-telegram-shop",
-  "version": "0.1.5",
+  "version": "0.1.8",
   "private": true,
   "type": "module",
   "description": "NEXORA | نکسورا — Telegram digital goods shop on Cloudflare Workers and D1",

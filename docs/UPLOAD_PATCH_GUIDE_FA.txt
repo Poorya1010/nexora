@@ -1,0 +1,22 @@
+NEXORA v0.1.8 — راهنمای آپلود اصلاحات
+
+این ZIP فقط فایل‌های تغییرکرده را دارد. فایل wrangler.toml عمداً داخل Patch نیست تا شناسه واقعی D1 در مخزن تو ناخواسته بازنویسی نشود.
+
+فایل‌های داخل بسته را در همان مسیرهای مخزن GitHub جایگزین کن:
+- src/index.js
+- package.json
+- README.md
+- tests/health.test.js
+- tests/webhook-runtime.test.js
+- docs/BUILD_STATUS.md
+- docs/GITHUB_DEPLOYMENT_GUIDE_FA.md
+- docs/REPAIR_GUIDE_FA.md
+
+پس از آپلود و Deploy:
+1. آدرس Worker را با /health باز کن.
+2. مقدار ready باید true باشد.
+3. مقدار checks.telegram_bot_token_configured باید true باشد.
+4. مقدار checks.database_reachable و checks.core_schema_ready و checks.catalog_schema_ready باید true باشند.
+5. فقط پس از این موارد در تلگرام /start را آزمایش کن.
+
+هشدار: در مخزن اصلی خودت مقدار واقعی database_id در wrangler.toml را نگه دار. این Patch آن فایل را تغییر نمی‌دهد.

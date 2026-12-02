@@ -71,7 +71,7 @@
 Secretهای لازم:
 
 - `TELEGRAM_BOT_TOKEN`
-- `TELEGRAM_WEBHOOK_SECRET`
+- `TELEGRAM_WEBHOOK_SECRET` (فقط برای Live اجباری است؛ در Sandbox لازم نیست)
 - `ADMIN_TELEGRAM_ID`
 - `PAGLU_API_KEY`
 - `LIVE_MODE_APPROVED` فقط برای محیط Live و فقط بعد از تأیید مالک
@@ -92,7 +92,7 @@ Secretهای لازم:
 
 `https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev/telegram/webhook`
 
-هدر ورودی تلگرام توسط Worker با `TELEGRAM_WEBHOOK_SECRET` اعتبارسنجی می‌شود.
+در Sandbox بررسی Webhook Secret غیرفعال است تا راه‌اندازی اولیه ساده شود. در Live، `TELEGRAM_WEBHOOK_SECRET` اجباری است و حتماً باید فعال باشد.
 
 ## مدیریت کاتالوگ و سفارش دستی (نسخه 0.1.4)
 
@@ -135,3 +135,22 @@ Secretهای لازم:
 ## نصب با GitHub و Cloudflare
 
 راهنمای کامل نصب فقط محیط آزمایشی را در `docs/GITHUB_DEPLOYMENT_GUIDE_FA.md` بخوان. در این روش GitHub مخزن کد است و Cloudflare Workers اجراکننده ربات؛ روی Windows 10 برای مسیر GitHub-to-Cloudflare نیازی به WSL نیست.
+
+
+## تنظیم صحیح Secret در Cloudflare (نسخه 0.1.8)
+
+`TELEGRAM_BOT_TOKEN` باید در **Runtime Variables and Secrets** خود Worker ثبت شود؛ قرار دادن آن در `Settings > Build > Build variables and secrets` کافی نیست. متغیرهای Build فقط در محیط CI در دسترس‌اند و کد Worker در زمان اجرای درخواست آن‌ها را از `env` دریافت نمی‌کند.
+
+مسیر صحیح: `Workers & Pages > nexora > Settings > Variables and Secrets > Add > Secret`.
+
+در `wrangler.toml` نام Worker با نام Worker موجود در Cloudflare برابر `nexora` تنظیم شده و `secrets.required` حضور `TELEGRAM_BOT_TOKEN` را هنگام deploy اعتبارسنجی می‌کند. مقدار واقعی Secret را هرگز در GitHub یا `wrangler.toml` قرار نده.
+
+در Sandbox (`APP_MODE=sandbox`) کد بررسی `TELEGRAM_WEBHOOK_SECRET` را رد می‌کند؛ بنابراین این Secret برای تست اولیه اجباری نیست. در Live احراز هویت Webhook همچنان اجباری است.
+
+### عیب‌یابی سلامت Runtime (نسخه 0.1.8)
+
+مسیر `/health` علاوه بر زنده‌بودن Worker، وضعیت اتصال D1، وجود جدول‌های اصلی، وجود Secret توکن، شناسه مدیر و کلید API تأمین‌کننده را فقط به‌صورت true/false گزارش می‌کند؛ هیچ مقدار محرمانه‌ای برگردانده نمی‌شود. فیلد `ready` زمانی true است که D1 در دسترس باشد، جدول‌های اصلی وجود داشته باشند و `TELEGRAM_BOT_TOKEN` در Runtime تعریف شده باشد. در Live، Webhook Secret نیز لازم است.
+
+اگر `checks.telegram_bot_token_configured` برابر false باشد، مشکل با تغییر کد حل نمی‌شود: Secret باید در تنظیمات Runtime همان Worker ثبت و Deploy شود. قرار دادن آن در Build variables کافی نیست.
+
+**هشدار هنگام به‌روزرسانی:** مقدار واقعی `database_id` موجود در `wrangler.toml` مخزن خودت را حفظ کن. فایل نمونه این بسته ممکن است مقدار جایگزین داشته باشد؛ آن را با شناسه واقعی D1 خودت جایگزین کن و هرگز مقدار واقعی را با متن `REPLACE_WITH_SANDBOX_D1_DATABASE_ID` جایگزین نکن.

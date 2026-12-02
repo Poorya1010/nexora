@@ -6,6 +6,40 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), {
   headers: { "Content-Type": "application/json; charset=utf-8" }
 });
 
+async function inspectDatabase(db) {
+  if (!db) return { bound: false, reachable: false, core_schema_ready: false };
+  try {
+    const row = await db.prepare(
+      `SELECT
+        (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN (
+          'webhook_updates', 'users', 'products', 'orders', 'app_settings',
+          'tickets', 'ticket_messages', 'wallet_ledger', 'referrals',
+          'admin_audit_logs', 'supplier_rate_limit'
+        )) AS table_count,
+        (SELECT COUNT(*) FROM pragma_table_info('products') WHERE name IN (
+          'source', 'display_name', 'category', 'short_description', 'description',
+          'specifications', 'duration', 'delivery_format', 'how_to_use',
+          'warranty_text', 'terms_text', 'featured', 'featured_text', 'sort_order',
+          'manual_price_text', 'manual_currency', 'manual_stock'
+        )) AS catalog_column_count`
+    ).first();
+    const tableCount = Number(row?.table_count || 0);
+    const catalogColumnCount = Number(row?.catalog_column_count || 0);
+    return {
+      bound: true,
+      reachable: true,
+      core_schema_ready: tableCount === 11,
+      catalog_schema_ready: catalogColumnCount === 17
+    };
+  } catch {
+    return { bound: true, reachable: false, core_schema_ready: false };
+  }
+}
+
+function hasRuntimeSecret(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
 async function claimUpdate(db, updateId) {
   const inserted = await db.prepare(
     "INSERT OR IGNORE INTO webhook_updates(update_id, status) VALUES (?1, 'processing')"
@@ -38,10 +72,35 @@ export default {
     const url = new URL(request.url);
 
     if (url.pathname === "/health" && request.method === "GET") {
+      const mode = resolveAppMode(env);
+      const database = await inspectDatabase(env.DB);
+      const checks = {
+        database_binding: database.bound,
+        database_reachable: database.reachable,
+        core_schema_ready: database.core_schema_ready,
+        catalog_schema_ready: database.catalog_schema_ready,
+        telegram_bot_token_configured: hasRuntimeSecret(env.TELEGRAM_BOT_TOKEN),
+        admin_telegram_id_configured: hasRuntimeSecret(String(env.ADMIN_TELEGRAM_ID || "")),
+        paglu_api_key_configured: hasRuntimeSecret(env.PAGLU_API_KEY),
+        webhook_secret_configured: mode === "sandbox"
+          ? "not_required_in_sandbox"
+          : hasRuntimeSecret(env.TELEGRAM_WEBHOOK_SECRET)
+      };
+      const ready = checks.database_binding && checks.database_reachable &&
+        checks.core_schema_ready && checks.catalog_schema_ready && checks.telegram_bot_token_configured &&
+        (mode === "sandbox" || checks.webhook_secret_configured === true);
+      const missing = Object.entries(checks)
+        .filter(([key, value]) => ["database_binding", "database_reachable", "core_schema_ready", "catalog_schema_ready", "telegram_bot_token_configured"].includes(key) && value !== true)
+        .map(([key]) => key);
+      if (mode === "live" && checks.webhook_secret_configured !== true) missing.push("webhook_secret_configured");
+
       return json({
         ok: true,
+        ready,
         app: "NEXORA",
-        mode: resolveAppMode(env),
+        mode,
+        checks,
+        missing,
         timestamp: new Date().toISOString()
       });
     }
@@ -53,6 +112,17 @@ export default {
     const suppliedSecret = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
     if (!isWebhookAuthorized(env, suppliedSecret)) {
       return json({ ok: false, error: "UNAUTHORIZED_WEBHOOK" }, 401);
+    }
+
+    // Fail early with an explicit configuration error. Without these runtime
+    // bindings, the Worker cannot persist or reply to an incoming Telegram update.
+    if (!env.DB) {
+      console.error("nexora_runtime_config_missing", { binding: "DB" });
+      return json({ ok: false, error: "DATABASE_BINDING_MISSING" }, 503);
+    }
+    if (!hasRuntimeSecret(env.TELEGRAM_BOT_TOKEN)) {
+      console.error("nexora_runtime_config_missing", { binding: "TELEGRAM_BOT_TOKEN" });
+      return json({ ok: false, error: "TELEGRAM_BOT_TOKEN_NOT_CONFIGURED" }, 503);
     }
 
     let update;

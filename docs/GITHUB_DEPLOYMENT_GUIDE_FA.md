@@ -1,193 +1,114 @@
-# راهنمای نصب NEXORA با GitHub و Cloudflare — فقط محیط آزمایشی
+# راهنمای اصلاح و استقرار NEXORA روی Worker موجود — نسخه 0.1.8
 
-## معماری
+این راهنما برای وضعیت فعلی پروژه نوشته شده است؛ Worker موجود Cloudflare نام `nexora` دارد و مخزن GitHub کاربر `Poorya1010/nexora` است. هدف فقط اصلاح اتصال ربات آزمایشی است؛ ساخت Worker یا دیتابیس جدید لازم نیست.
 
-- GitHub Private Repository: نگهداری سورس کد
-- Cloudflare Workers Builds: دریافت کد از GitHub و Deploy خودکار
-- Cloudflare Workers: اجرای Bot
-- Cloudflare D1: پایگاه داده
-- Telegram: رابط کاربران
+## اطلاعات فعلی پروژه
 
-GitHub محل اجرای دائمی Bot نیست. Cloudflare Worker آن را اجرا می‌کند.
-برای این مسیر، روی Windows 10 نیازی به WSL یا نصب Node.js محلی نیست؛ Cloudflare در محیط Build خود Wrangler را اجرا می‌کند.
+- GitHub repository: `Poorya1010/nexora`
+- Branch: `main`
+- Cloudflare Worker: `nexora`
+- Worker URL: `https://nexora.pooryarezazadeh1.workers.dev`
+- Webhook path: `/telegram/webhook`
+- Mode: `sandbox`
+- Database binding: `DB` — دیتابیس فعلی را حفظ کن و شناسه آن را تغییر نده.
 
-## 0. هشدار امنیتی
+## 1. اصلاح Wrangler config در GitHub
 
-- فقط Bot Token ربات آزمایشی را استفاده کن.
-- API Key پگلو را در Sandbox وارد نکن.
-- توکن‌ها و کلیدها را هرگز در GitHub یا فایل سورس Commit نکن.
-- کلید API پگلو که قبلاً در گفتگو افشا شده، قبل از هر استفاده واقعی باید تعویض شود.
-- در این مرحله ربات Live ساخته یا Deploy نمی‌شود.
+1. در GitHub وارد مخزن `Poorya1010/nexora` شو.
+2. فایل `wrangler.toml` را باز کن و Edit را بزن.
+3. خط اول باید دقیقاً این باشد:
 
-## 1. ساخت GitHub repository
-
-1. وارد https://github.com شو و وارد حساب خودت شو.
-2. روی `+` و سپس `New repository` کلیک کن.
-3. Repository name: `nexora-bot`
-4. Visibility: `Private`
-5. گزینه Add a README را فعال نکن (پروژه خودش README دارد).
-6. روی Create repository بزن.
-
-## 2. آپلود فایل‌ها
-
-1. فایل `NEXORA_Bot_Starter_v0.1.5.zip` را Extract کن.
-2. وارد پوشه داخلی `nexora-bot` شو.
-3. محتوای داخل این پوشه را آپلود کن، نه خود پوشه `nexora-bot` را.
-4. در GitHub repository روی `Add file` > `Upload files` بزن.
-5. همه فایل‌ها و پوشه‌های داخل پروژه را Drag & Drop کن.
-6. مطمئن شو `wrangler.toml` و `package.json` مستقیماً در ریشه Repository دیده می‌شوند.
-7. `.gitignore` را هم آپلود کن. اگر در Windows مخفی است، در File Explorer از View > Show > Hidden items آن را فعال کن.
-8. Commit message: `Initial NEXORA sandbox source`
-9. روی Commit changes بزن.
-
-ساختار صحیح ریشه Repository:
-- `package.json`
-- `wrangler.toml`
-- `.gitignore`
-- `src/`
-- `migrations/`
-- `tests/`
-- `docs/`
-- `assets/`
-
-## 3. ساخت Cloudflare D1 برای Sandbox
-
-1. وارد https://dash.cloudflare.com شو.
-2. یک حساب رایگان بساز/وارد شو.
-3. از داشبورد، D1 SQL Database را باز کن.
-4. Create Database را بزن.
-5. نام را دقیقاً `nexora-sandbox` قرار بده.
-6. Region را اگر نمی‌دانی روی حالت پیش‌فرض بگذار.
-7. Create را بزن.
-8. Database ID را کپی کن. این شناسه محرمانه مثل Bot Token نیست، ولی آن را فقط در فایل تنظیمات پروژه قرار بده.
-
-## 4. جایگزینی Database ID در GitHub
-
-1. در GitHub، فایل `wrangler.toml` را باز کن.
-2. روی مداد Edit کلیک کن.
-3. این خط را پیدا کن:
-
-   `database_id = "REPLACE_WITH_SANDBOX_D1_DATABASE_ID"`
-
-4. فقط متن داخل کوتیشن را با Database ID واقعی که از Cloudflare کپی کردی جایگزین کن.
-5. مقدار `binding = "DB"`، `database_name = "nexora-sandbox"` و `migrations_dir = "migrations"` را تغییر نده.
-6. Commit changes بزن.
-
-## 5. ساخت ربات تست در تلگرام
-
-1. در Telegram، گفتگوی رسمی `@BotFather` را باز کن.
-2. `/newbot` را بفرست.
-3. نام نمایشی: `NEXORA Test`
-4. یک username یکتا که به `bot` ختم شود انتخاب کن، مثلاً `Nexora_Sandbox_YourSuffix_bot`.
-5. BotFather یک Token می‌دهد.
-6. Token را در جای امن نگه دار. آن را در GitHub یا گفتگو ارسال نکن.
-7. فعلاً ربات اصلی NEXORA را نساز؛ فقط ربات تست.
-
-## 6. ساخت Worker و اتصال GitHub
-
-1. در Cloudflare Dashboard وارد `Workers & Pages` شو.
-2. `Create application` را بزن.
-3. گزینه GitHub را انتخاب کن.
-4. اگر خواست، با GitHub وارد شو و اپلیکیشن Cloudflare Workers & Pages را مجاز کن.
-5. فقط Repository خصوصی `nexora-bot` را برای دسترسی انتخاب کن.
-6. Branch: `main`
-7. Root directory: خالی بماند؛ چون `wrangler.toml` در ریشه Repository است.
-8. Worker name باید دقیقاً `nexora-telegram-bot-test` باشد؛ این نام در `wrangler.toml` ثبت شده.
-9. Build command: خالی
-10. Deploy command را دقیقاً بگذار:
-
-   `npx wrangler d1 migrations apply DB --remote && npx wrangler deploy`
-
-11. برای مرحله اول فقط deploy شاخه `main` را فعال کن؛ Preview deployments را فعلاً خاموش نگه دار تا منابع تست و Preview قاطی نشوند.
-12. `Save and Deploy` را بزن.
-13. در بخش Deployments منتظر وضعیت Success بمان.
-14. آدرس Worker که به `workers.dev` ختم می‌شود را کپی کن.
-
-## 7. افزودن Secretها در Cloudflare
-
-در Worker با نام `nexora-telegram-bot-test`:
-
-1. Settings > Variables and Secrets > Add را باز کن.
-2. Type را `Secret` انتخاب کن.
-3. این سه Secret را اضافه کن:
-
-   - `TELEGRAM_BOT_TOKEN` = توکن ربات تست از BotFather
-   - `TELEGRAM_WEBHOOK_SECRET` = یک رشته تصادفی محرمانه (فقط حروف انگلیسی، عدد، `_` یا `-`)
-   - `ADMIN_TELEGRAM_ID` = شناسه عددی حساب تلگرام مالک
-
-4. مقادیر را ذخیره و Deploy کن.
-5. فعلاً `PAGLU_API_KEY`، `LIVE_MODE_APPROVED` و توکن ربات اصلی را اضافه نکن.
-
-برای پیدا کردن Telegram ID عددی خودت، از یک ربات شناسه‌یاب معتبر تلگرام استفاده کن؛ مقدار عددی را بردار، نه username.
-
-## 8. تنظیم Webhook تلگرام از Windows PowerShell
-
-PowerShell را باز کن و کد زیر را وارد کن. هر مقدار را فقط در پنجره خودت وارد کن؛ در چت نفرست.
-
-```powershell
-$token = Read-Host "Paste TEST bot token"
-$worker = Read-Host "Paste Worker URL, e.g. https://nexora-telegram-bot-test.example.workers.dev"
-$secret = Read-Host "Paste the exact TELEGRAM_WEBHOOK_SECRET saved in Cloudflare"
-
-$body = @{
-  url = "$worker/telegram/webhook"
-  secret_token = $secret
-  allowed_updates = @("message", "callback_query")
-} | ConvertTo-Json
-
-Invoke-RestMethod `
-  -Uri "https://api.telegram.org/bot$token/setWebhook" `
-  -Method Post `
-  -ContentType "application/json" `
-  -Body $body
+```toml
+name = "nexora"
 ```
 
-پاسخ موفق باید `ok : True` را نشان دهد. اگر URL واردشده انتهایش `/` دارد، قبل از اجرای دستور آن را حذف کن.
+4. بخش زیر را در انتهای فایل اضافه کن، اگر از قبل وجود ندارد:
 
-## 9. تست سلامت Worker
+```toml
+[secrets]
+required = ["TELEGRAM_BOT_TOKEN"]
+```
+
+5. **مهم:** بخش `[[d1_databases]]` را دست نزن. مقدار واقعی `database_id` باید دقیقاً همان شناسه دیتابیس فعلی Sandbox باقی بماند. آن را با `REPLACE_WITH_SANDBOX_D1_DATABASE_ID` جایگزین نکن.
+6. Commit changes را بزن.
+
+این تنظیم باعث می‌شود Wrangler هنگام Deploy نبودن Secret الزامی را با خطای روشن گزارش کند.
+
+## 2. افزودن Secret در Runtime — نه Build
+
+این مهم‌ترین مرحله است. مقدار توکن در تصویری که قبلاً ارسال شد داخل تنظیمات Build بود. آن مقدار به کد Worker در زمان اجرای درخواست نمی‌رسد.
+
+مسیر صحیح:
+
+1. Cloudflare Dashboard را باز کن.
+2. از `Workers & Pages` وارد Worker به نام `nexora` شو.
+3. تب `Settings` را باز کن.
+4. بخش مستقل **Variables and Secrets** را پیدا کن.
+5. وارد `Build` یا `Build variables and secrets` نشو. آن بخش فقط برای محیط CI/Build است.
+6. در بخش مستقل Variables and Secrets روی `Add` بزن.
+7. Type را `Secret` انتخاب کن.
+8. Variable name را دقیقاً `TELEGRAM_BOT_TOKEN` بگذار.
+9. Value را با توکن ربات تست پر کن.
+10. Save و سپس **Deploy** را بزن.
+
+وجود `TELEGRAM_BOT_TOKEN` در `Settings > Build > Build variables and secrets` به‌تنهایی کافی نیست. کد در `src/integrations/telegram.js` مقدار را از `env.TELEGRAM_BOT_TOKEN` می‌خواند؛ بنابراین Secret باید Runtime binding همان Worker باشد.
+
+## 3. سایر تنظیمات Runtime
+
+بعد از اینکه `/start` پاسخ داد، متغیرهای زیر را هم در همان بخش مستقل Runtime بررسی کن:
+
+- `ADMIN_TELEGRAM_ID` — نوع Variable؛ مقدار شناسه عددی مدیر
+- `APP_MODE` — نوع Variable؛ مقدار `sandbox`
+- `TELEGRAM_CHANNEL_ID` — نوع Variable؛ مقدار `@EXORA6`
+
+در `wrangler.toml` دو مورد آخر به‌عنوان `[vars]` تعریف شده‌اند. اگر Runtime داشبورد را به‌عنوان منبع تنظیمات نگه می‌داری، مطمئن شو مقدارها با آن‌ها تناقض ندارند.
+
+در Sandbox، `TELEGRAM_WEBHOOK_SECRET` برای اعتبارسنجی درخواست اجباری نیست. در Live حتماً باید فعال باشد.
+
+## 4. بررسی انتشار
+
+1. در Cloudflare وارد `nexora > Deployments` شو.
+2. آخرین Deployment باید وضعیت `Success` داشته باشد.
+3. شناسه Script Version باید نسبت به نسخه قبلی تغییر کرده باشد.
+4. اگر Build به دلیل نبود Secret متوقف شد، به معنی آن است که Runtime Secret هنوز برای همان Worker ثبت نشده است؛ به Build variables چیزی اضافه نکن.
+
+## 5. تست سلامت و تلگرام
 
 در مرورگر باز کن:
 
-`https://YOUR-WORKER-URL/health`
+`https://nexora.pooryarezazadeh1.workers.dev/health`
 
-باید JSON شامل این موارد ببینی:
-- `ok: true`
-- `app: NEXORA`
-- `mode: sandbox`
+باید پاسخ JSON شامل این موارد باشد:
 
-## 10. تست تلگرام
+- `ok: true` یعنی Worker پاسخ می‌دهد.
+- `app: "NEXORA"`
+- `mode: "sandbox"`
+- `ready: true` یعنی پیش‌نیازهای اصلی Runtime حاضرند.
+- `checks.telegram_bot_token_configured: true` یعنی توکن در Runtime همان Worker قابل‌خواندن است.
+- `checks.database_reachable: true`، `checks.core_schema_ready: true` و `checks.catalog_schema_ready: true` یعنی D1 متصل است و migrationهای اصلی و کاتالوگ اعمال شده‌اند.
 
-1. در Telegram ربات تست را باز کن.
-2. `/start` بفرست.
-3. منوی اصلی باید نمایش داده شود.
-4. `/admin` را بفرست؛ فقط شناسه‌ای که در `ADMIN_TELEGRAM_ID` گذاشتی باید دسترسی بگیرد.
-5. `/producthelp` را بفرست تا راهنمای دستورهای مدیریت محصول را ببینی.
-6. ابتدا یک محصول دستی آزمایشی بساز و نمایش/موجودی آن را بررسی کن.
-7. سفارش تستی را فقط در Sandbox آزمایش کن.
+اگر `ready` برابر false است، آرایه `missing` نام بررسی‌هایی را نشان می‌دهد که رد شده‌اند. هیچ مقدار Secret در خروجی `/health` نمایش داده نمی‌شود. اگر `telegram_bot_token_configured` برابر false باشد، توکن هنوز به نسخه فعال Worker نرسیده است؛ کد سورس به‌تنهایی قادر به ایجاد یا بازیابی Secret حساب Cloudflare نیست.
 
-## 11. به‌روزرسانی‌های بعدی
+سپس در تلگرام به ربات تست `/start` بفرست.
 
-از این پس هر تغییر کد:
-1. در GitHub انجام می‌شود.
-2. با Commit به شاخه `main` ذخیره می‌شود.
-3. Cloudflare Workers Builds به‌طور خودکار Build/Deploy می‌کند.
-4. نتیجه را در Cloudflare > Worker > Deployments بررسی می‌کنی.
+اگر پاسخ نداد:
 
-## 12. مواردی که فعلاً انجام نده
+1. Cloudflare > `nexora` > `Observability` > `Logs` را باز کن.
+2. فقط رخداد جدید بعد از زمان ارسال `/start` را بررسی کن.
+3. مقدار `code` را بخوان.
+4. اگر `TELEGRAM_BOT_TOKEN_MISSING` بود، Runtime Secret هنوز در نسخه فعال در دسترس نیست.
+5. اگر کد خطای دیگری بود، همان خطای جدید باید جداگانه بررسی شود.
 
-- ربات Live نساز.
-- کلید API پگلو را وارد نکن.
-- به نوبیتکس پول واریز نکن.
-- درگاه یا کارت پرداخت واقعی تنظیم نکن.
-- `APP_MODE` را از `sandbox` به `live` تغییر نده.
-- پلن پولی Cloudflare فعال نکن.
+## 6. نکات امنیتی و عملیاتی
 
-در صورت رسیدن به سقف رایگان، سرویس را متوقف می‌کنیم و بدون اجازه مالک ارتقا نمی‌دهیم.
+- توکن ربات را در GitHub، فایل سورس یا چت قرار نده.
+- توکن قبلی در گفتگو افشا شده است؛ قبل از استفاده عمومی باید در BotFather تعویض شود.
+- Sandbox را به Live تغییر نده.
+- API Key تأمین‌کننده یا اطلاعات پرداخت واقعی را وارد نکن.
+- Webhook را بی‌دلیل حذف یا دوباره تنظیم نکن؛ ابتدا خطای Logs را بررسی کن.
+- در صورت اتمام سهمیه رایگان، سرویس باید متوقف بماند؛ ارتقای پولی خودکار انجام نشود.
 
-## منابع رسمی
+## منابع رسمی Cloudflare
 
-- Cloudflare Workers Builds: https://developers.cloudflare.com/workers/ci-cd/builds/
-- Cloudflare D1: https://developers.cloudflare.com/d1/get-started/
-- Cloudflare Secrets: https://developers.cloudflare.com/workers/configuration/secrets/
-- Telegram BotFather: https://core.telegram.org/bots/tutorial
-- Telegram Webhooks: https://core.telegram.org/bots/webhooks
+- Workers Builds: https://developers.cloudflare.com/workers/ci-cd/builds/configuration/
+- Secrets: https://developers.cloudflare.com/workers/configuration/secrets/
