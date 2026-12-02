@@ -1,0 +1,759 @@
+import { calculateGrossMarginPriceMinor, marginBpsToPercent, parseMarginPercentToBps } from "../core/pricing.js";
+import { resolveAppMode } from "../core/mode.js";
+import { SANDBOX_PRODUCTS, createSandboxOrder, createSandboxDelivery } from "../core/sandbox.js";
+import { createPagluClient } from "../integrations/paglu.js";
+import { reserveSupplierSlot } from "../integrations/supplier-rate-limit.js";
+import { answerCallbackQuery, getChatMember, getMe, sendMessage } from "../integrations/telegram.js";
+import { adminMenuMarkup, mainMenuMarkup, productDetailsMarkup, productListMarkup } from "./keyboards.js";
+
+const CHANNEL = (env) => env.TELEGRAM_CHANNEL_ID || "@EXORA6";
+const nowIso = () => new Date().toISOString();
+const newId = () => crypto.randomUUID();
+
+async function getSetting(db, key, fallback = null) {
+  const row = await db.prepare(
+    "SELECT setting_value FROM app_settings WHERE setting_key = ?1"
+  ).bind(key).first();
+  return row?.setting_value ?? fallback;
+}
+
+async function setSetting(db, key, value, adminId) {
+  await db.prepare(
+    `INSERT INTO app_settings(setting_key, setting_value, updated_by, updated_at)
+     VALUES (?1, ?2, ?3, ?4)
+     ON CONFLICT(setting_key) DO UPDATE SET
+       setting_value = excluded.setting_value,
+       updated_by = excluded.updated_by,
+       updated_at = excluded.updated_at`
+  ).bind(key, String(value), String(adminId), nowIso()).run();
+}
+
+async function writeAudit(db, adminId, action, targetType = null, targetId = null, details = {}) {
+  await db.prepare(
+    `INSERT INTO admin_audit_logs(id, admin_telegram_id, action, target_type, target_id, details_json)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6)`
+  ).bind(newId(), String(adminId), action, targetType, targetId, JSON.stringify(details)).run();
+}
+
+async function ensureUser(db, user) {
+  await db.prepare(
+    `INSERT INTO users(telegram_id, username, first_name, last_name)
+     VALUES (?1, ?2, ?3, ?4)
+     ON CONFLICT(telegram_id) DO UPDATE SET
+       username = excluded.username,
+       first_name = excluded.first_name,
+       last_name = excluded.last_name,
+       updated_at = ?5`
+  ).bind(
+    String(user.id),
+    user.username || null,
+    user.first_name || null,
+    user.last_name || null,
+    nowIso()
+  ).run();
+}
+
+function supplierClient(env) {
+  return createPagluClient({
+    apiKey: env.PAGLU_API_KEY,
+    baseUrl: env.PAGLU_API_BASE || "https://lootpaglu.in",
+    beforeRequest: () => reserveSupplierSlot(env.DB)
+  });
+}
+
+function normalizeProduct(product, environment) {
+  return {
+    service_id: String(product.service_id),
+    name: String(product.name || product.service_id),
+    display_name: null,
+    source: "paglu",
+    available_stock: product.available_stock === null || product.available_stock === undefined
+      ? null
+      : (Number.isInteger(Number(product.available_stock)) && Number(product.available_stock) >= 0
+        ? Number(product.available_stock)
+        : null),
+    stock_fresh: true,
+    requires_shein_verification: Boolean(product.requires_shein_verification),
+    prices: product.prices || {},
+    is_sandbox: environment === "sandbox"
+  };
+}
+
+async function upsertProducts(db, products, environment) {
+  for (const raw of products) {
+    const product = normalizeProduct(raw, environment);
+    await db.prepare(
+      `INSERT INTO products(
+        service_id, name, source, available_stock, requires_shein_verification,
+        supplier_prices_json, raw_json, visible, stock_fresh, last_synced_at, environment
+      ) VALUES (?1, ?2, 'paglu', ?3, ?4, ?5, ?6, 1, 1, ?7, ?8)
+      ON CONFLICT(service_id) DO UPDATE SET
+        name = excluded.name,
+        available_stock = excluded.available_stock,
+        requires_shein_verification = excluded.requires_shein_verification,
+        supplier_prices_json = excluded.supplier_prices_json,
+        raw_json = excluded.raw_json,
+        stock_fresh = 1,
+        last_synced_at = excluded.last_synced_at,
+        updated_at = excluded.last_synced_at
+      WHERE products.source = 'paglu'`
+    ).bind(
+      product.service_id,
+      product.name,
+      product.available_stock,
+      product.requires_shein_verification ? 1 : 0,
+      JSON.stringify(product.prices),
+      JSON.stringify(raw),
+      nowIso(),
+      environment
+    ).run();
+  }
+}
+
+function productRowToObject(row) {
+  const manual = row.source === "manual";
+  const stock = manual ? row.manual_stock : row.available_stock;
+  return {
+    service_id: row.service_id,
+    name: row.display_name || row.name,
+    original_name: row.name,
+    source: row.source || "paglu",
+    category: row.category || null,
+    short_description: row.short_description || null,
+    description: row.description || null,
+    specifications: row.specifications || null,
+    duration: row.duration || null,
+    delivery_format: row.delivery_format || null,
+    how_to_use: row.how_to_use || null,
+    warranty_text: row.warranty_text || null,
+    terms_text: row.terms_text || null,
+    featured: Number(row.featured) === 1,
+    featured_text: row.featured_text || null,
+    sort_order: Number(row.sort_order || 100),
+    manual_price_text: row.manual_price_text || null,
+    manual_currency: row.manual_currency || null,
+    available_stock: stock === null || stock === undefined ? null : Number(stock),
+    stock_fresh: manual || Number(row.stock_fresh) === 1,
+    requires_shein_verification: Boolean(row.requires_shein_verification),
+    prices: JSON.parse(row.supplier_prices_json || "{}"),
+    is_sandbox: row.environment === "sandbox"
+  };
+}
+
+async function getManualProducts(env) {
+  const rows = await env.DB.prepare(
+    "SELECT * FROM products WHERE source = 'manual' AND visible = 1 AND environment = ?1 ORDER BY featured DESC, sort_order ASC, name ASC"
+  ).bind(resolveAppMode(env)).all();
+  return (rows.results || []).map(productRowToObject);
+}
+
+async function listProducts(env) {
+  const mode = resolveAppMode(env);
+  if (mode === "sandbox") {
+    const manual = await getManualProducts(env);
+    const demo = SANDBOX_PRODUCTS.map((product) => ({ ...product, source: "paglu", stock_fresh: true }));
+    return [...demo, ...manual].sort((a, b) => Number(Boolean(b.featured)) - Number(Boolean(a.featured)) || (a.sort_order || 100) - (b.sort_order || 100));
+  }
+
+  // Mark the cached API catalog stale before syncing. Manual products are untouched.
+  await env.DB.prepare(
+    "UPDATE products SET stock_fresh = 0 WHERE source = 'paglu' AND environment = 'live' AND visible = 1"
+  ).run();
+
+  try {
+    const services = await supplierClient(env).getProducts();
+    await upsertProducts(env.DB, services, "live");
+  } catch (error) {
+    const cached = await env.DB.prepare(
+      "SELECT * FROM products WHERE visible = 1 AND environment = 'live' ORDER BY featured DESC, sort_order ASC, name ASC"
+    ).all();
+    if (!cached.results?.length) throw error;
+    return cached.results.map(productRowToObject);
+  }
+
+  const rows = await env.DB.prepare(
+    "SELECT * FROM products WHERE visible = 1 AND environment = 'live' ORDER BY featured DESC, sort_order ASC, name ASC"
+  ).all();
+  return (rows.results || []).map(productRowToObject);
+}
+
+async function findProduct(env, serviceId) {
+  if (resolveAppMode(env) === "sandbox") {
+    const demo = SANDBOX_PRODUCTS.find((item) => item.service_id === serviceId);
+    if (demo) return { ...demo, source: "paglu", stock_fresh: true };
+  }
+  const row = await env.DB.prepare(
+    "SELECT * FROM products WHERE service_id = ?1 AND visible = 1 AND environment = ?2"
+  ).bind(serviceId, resolveAppMode(env)).first();
+  return row ? productRowToObject(row) : null;
+}
+
+function stockLabel(product) {
+  if (product.stock_fresh === false) {
+    return product.available_stock === 0
+      ? "موجود نیست (آخرین موجودی ثبت‌شده؛ نیازمند به‌روزرسانی)"
+      : "موجودی به‌روزرسانی نشده";
+  }
+  if (product.available_stock === null || product.available_stock === undefined) return "وضعیت موجودی نامشخص";
+  return Number(product.available_stock) > 0
+    ? `موجود: ${product.available_stock}`
+    : "موجود نیست";
+}
+
+function productMessage(product) {
+  const sections = [
+    `[product] ${product.name}`,
+    product.category ? `دسته‌بندی: ${product.category}` : null,
+    product.duration ? `📅 مدت: ${product.duration}` : null,
+    product.manual_price_text ? `💳 قیمت: ${product.manual_price_text} ${product.manual_currency || ""}`.trim() : null,
+    `📦 وضعیت موجودی: ${stockLabel(product)}`,
+    product.short_description,
+    product.description ? `\n📝 توضیحات\n${product.description}` : null,
+    product.specifications ? `\n✨ مشخصات\n${product.specifications}` : null,
+    product.delivery_format ? `\n📨 قالب تحویل\n${product.delivery_format}` : null,
+    product.how_to_use ? `\n🚀 نحوه استفاده\n${product.how_to_use}` : null,
+    product.warranty_text ? `\n🛡️ گارانتی\n${product.warranty_text}` : null,
+    product.terms_text ? `\n📋 قوانین و شرایط\n${product.terms_text}` : null,
+    product.featured && product.featured_text ? `\n[sparkle] پیشنهاد ویژه\n${product.featured_text}` : null,
+    product.is_sandbox ? "\n🧪 این محصول صرفاً نمونه آزمایشی است." : null
+  ].filter(Boolean);
+  return sections.join("\n");
+}
+
+async function isChannelMember(env, userId) {
+  const member = await getChatMember(env, CHANNEL(env), userId);
+  return ["creator", "administrator", "member"].includes(member.status) ||
+    (member.status === "restricted" && member.is_member === true);
+}
+
+async function showProducts(env, chatId) {
+  try {
+    const products = await listProducts(env);
+    if (!products.length) {
+      await sendMessage(env, chatId, "فعلاً محصولی برای نمایش دریافت نشد.", { reply_markup: mainMenuMarkup });
+      return;
+    }
+    const lines = products.map((product, index) => {
+      const featured = product.featured ? " [sparkle]" : "";
+      return `${index + 1}. [product] ${product.name}${featured}\n   └─ ${stockLabel(product)}`;
+    });
+    const featured = products.filter((product) => product.featured);
+    const offerLines = featured.length
+      ? `\n\n╭━━ [sparkle] پیشنهادهای ویژه ━━╮\n${featured.map((p) => `🎁 ${p.name}${p.featured_text ? `\n   └─ ${p.featured_text}` : ""}`).join("\n\n")}`
+      : "";
+    const header = `[brand] NEXORA | نکسورا\n\n[product] خلاصه موجودی محصولات\n━━━━━━━━━━━━━━━━━━\n\n`;
+    const footer = "\n\n━━━━━━━━━━━━━━━━━━\n[shield] شرایط و پشتیبانی از منوی اصلی\n👇 برای مشاهده توضیحات، محصول را انتخاب کن.";
+    await sendMessage(
+      env,
+      chatId,
+      `${resolveAppMode(env) === "sandbox" ? "🧪 فهرست آزمایشی — سفارش‌ها واقعی نیستند\n\n" : ""}${header}${lines.join("\n\n")}${offerLines}${footer}`,
+      { reply_markup: productListMarkup(products) }
+    );
+  } catch (error) {
+    await sendMessage(
+      env,
+      chatId,
+      "دریافت فهرست محصولات در حال حاضر ممکن نیست. موجودی قدیمی یا حدسی نمایش داده نمی‌شود.",
+      { reply_markup: mainMenuMarkup }
+    );
+  }
+}
+
+async function showProduct(env, chatId, serviceId) {
+  const product = await findProduct(env, serviceId);
+  if (!product) {
+    await sendMessage(env, chatId, "این محصول در فهرست فعلی پیدا نشد.");
+    return;
+  }
+  const canBuy = product.stock_fresh !== false && Number(product.available_stock) > 0;
+  await sendMessage(
+    env,
+    chatId,
+    productMessage(product),
+    { reply_markup: productDetailsMarkup(serviceId, canBuy ? product.available_stock : 0) }
+  );
+}
+
+async function beginPurchase(env, chatId, userId, serviceId) {
+  let member = false;
+  try {
+    member = await isChannelMember(env, userId);
+  } catch {
+    await sendMessage(env, chatId, "امکان بررسی عضویت کانال وجود ندارد. خرید تا زمان برقراری بررسی عضویت متوقف است.");
+    return;
+  }
+
+  if (!member) {
+    await sendMessage(env, chatId, "برای ادامه خرید، ابتدا عضو کانال شو و سپس دکمه بررسی عضویت را بزن.", {
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: "📢 عضویت در کانال", url: `https://t.me/${CHANNEL(env).replace("@", "")}` }],
+          [{ text: "✅ بررسی عضویت", callback_data: `membership:${serviceId}` }]
+        ]
+      }
+    });
+    return;
+  }
+
+  let product;
+  try {
+    // Refresh the supplier catalog immediately before a live purchase.
+    if (resolveAppMode(env) === "live") await listProducts(env);
+    product = await findProduct(env, serviceId);
+  } catch {
+    await sendMessage(env, chatId, "موجودی محصول اکنون قابل تأیید نیست؛ خرید متوقف شد.");
+    return;
+  }
+  if (!product || product.stock_fresh === false ||
+      !Number.isInteger(Number(product.available_stock)) ||
+      Number(product.available_stock) <= 0) {
+    await sendMessage(env, chatId, "این محصول موجود نیست یا موجودی تازه و معتبر برای خرید در دسترس نیست.");
+    return;
+  }
+
+  if (resolveAppMode(env) === "sandbox") {
+    const order = createSandboxOrder({ serviceId, product, telegramId: userId, quantity: 1 });
+    await env.DB.prepare(
+      `INSERT INTO orders(
+        id, telegram_id, service_id, quantity, currency, idempotency_key,
+        status, environment, price_snapshot_json
+      ) VALUES (?1, ?2, ?3, 1, 'TEST', ?4, ?5, 'sandbox', ?6)`
+    ).bind(
+      order.order_id,
+      String(userId),
+      serviceId,
+      newId(),
+      order.status,
+      JSON.stringify({ mode: "sandbox", synthetic: true })
+    ).run();
+
+    await sendMessage(env, chatId, `🧪 سفارش آزمایشی ${order.order_id} ساخته شد.\nهیچ پرداخت یا سفارش واقعی انجام نمی‌شود.`, {
+      reply_markup: {
+        inline_keyboard: [[{ text: "🧪 شبیه‌سازی پرداخت", callback_data: `testpay:${order.order_id}` }]]
+      }
+    });
+    return;
+  }
+
+  const paymentConfigured = Boolean(
+    await getSetting(env.DB, "payment_instructions", "")
+  );
+  if (!paymentConfigured) {
+    await sendMessage(env, chatId, "اطلاعات پرداخت دستی هنوز توسط مدیر تنظیم نشده است؛ سفارش واقعی ثبت نشد.");
+    return;
+  }
+
+  await sendMessage(env, chatId, "گردش‌کار پرداخت واقعی در مرحله بعد تکمیل می‌شود. فعلاً هیچ سفارش واقعی به تأمین‌کننده ارسال نشده است.");
+}
+
+function parsePipeArgs(text, command) {
+  return text.slice(command.length).trim().split("|").map((part) => part.trim());
+}
+
+function safeManualId(value) {
+  const clean = String(value || "").toUpperCase().replace(/[^A-Z0-9_-]/g, "_").slice(0, 36);
+  if (!clean || clean.length < 2) throw new Error("شناسه محصول نامعتبر است.");
+  return clean.startsWith("MANUAL_") ? clean : `MANUAL_${clean}`;
+}
+
+async function adminProductHelp(env, chatId) {
+  return sendMessage(env, chatId,
+    "🧩 مدیریت کاتالوگ NEXORA\n\n" +
+    "/addproduct ID|نام|قیمت|ارز|موجودی|توضیح کوتاه\n" +
+    "/editproduct ID|field|value\n" +
+    "/hideproduct ID  — مخفی‌کردن\n" +
+    "/showproduct ID  — نمایش\n" +
+    "/deleteproduct ID  — حذف فقط محصول دستی\n\n" +
+    "فیلدهای قابل ویرایش: name, category, short, description, specifications, duration, delivery, howto, warranty, terms, price, currency, stock, featured, featured_text, sort_order\n\n" +
+    "نمونه افزودن:\n/addproduct CAPCUT1|کپ‌کات پرو یک‌ماهه|4.5|USDT|3|اکانت خصوصی با گارانتی",
+    { reply_markup: adminMenuMarkup }
+  );
+}
+
+async function addManualProduct(env, chatId, adminId, text) {
+  const [rawId, name, price, currency, rawStock, shortDescription] = parsePipeArgs(text, "/addproduct");
+  if (!rawId || !name || !price || !currency || rawStock === undefined || !shortDescription) {
+    return sendMessage(env, chatId, "فرمت ناقص است.\n/addproduct ID|نام|قیمت|ارز|موجودی|توضیح کوتاه");
+  }
+  const id = safeManualId(rawId);
+  const stock = Number(rawStock);
+  if (!Number.isInteger(stock) || stock < 0) return sendMessage(env, chatId, "موجودی باید عدد صحیح صفر یا بیشتر باشد.");
+  if (!/^\d+(?:[.,]\d{1,8})?$/.test(price)) return sendMessage(env, chatId, "قیمت نامعتبر است؛ مانند 4.5 یا 120000.");
+  const environment = resolveAppMode(env);
+  try {
+    await env.DB.prepare(
+      `INSERT INTO products(
+        service_id, name, display_name, source, available_stock, manual_stock,
+        manual_price_text, manual_currency, short_description, visible, stock_fresh,
+        environment, sort_order
+      ) VALUES (?1, ?2, ?2, 'manual', ?3, ?3, ?4, ?5, ?6, 1, 1, ?7, 100)`
+    ).bind(id, name, stock, price.replace(",", "."), currency.toUpperCase(), shortDescription, environment).run();
+    await writeAudit(env.DB, adminId, "product.manual.created", "product", id, { environment, stock });
+    return sendMessage(env, chatId, `محصول دستی «${name}» با شناسه ${id} در محیط ${environment} ساخته شد.`);
+  } catch (error) {
+    return sendMessage(env, chatId, "ساخت محصول انجام نشد؛ احتمالاً این شناسه قبلاً استفاده شده است.");
+  }
+}
+
+async function editProduct(env, chatId, adminId, text) {
+  const [id, field, ...valueParts] = parsePipeArgs(text, "/editproduct");
+  const value = valueParts.join("|");
+  if (!id || !field || value === "") return sendMessage(env, chatId, "فرمت: /editproduct ID|field|value");
+  const columns = {
+    name: "display_name", category: "category", short: "short_description",
+    description: "description", specifications: "specifications", duration: "duration",
+    delivery: "delivery_format", howto: "how_to_use", warranty: "warranty_text",
+    terms: "terms_text", price: "manual_price_text", currency: "manual_currency",
+    featured_text: "featured_text"
+  };
+  let column = columns[field];
+  let parsed = value;
+  if (field === "featured") {
+    column = "featured";
+    if (!["on", "off", "1", "0"].includes(value.toLowerCase())) return sendMessage(env, chatId, "featured باید on یا off باشد.");
+    parsed = ["on", "1"].includes(value.toLowerCase()) ? 1 : 0;
+  }
+  if (field === "sort_order") {
+    column = "sort_order";
+    parsed = Number(value);
+    if (!Number.isInteger(parsed)) return sendMessage(env, chatId, "sort_order باید عدد صحیح باشد.");
+  }
+  if (field === "stock") {
+    const stock = Number(value);
+    if (!Number.isInteger(stock) || stock < 0) return sendMessage(env, chatId, "موجودی باید عدد صحیح صفر یا بیشتر باشد.");
+    const product = await env.DB.prepare("SELECT source FROM products WHERE service_id = ?1 AND environment = ?2").bind(id, resolveAppMode(env)).first();
+    if (!product) return sendMessage(env, chatId, "محصول پیدا نشد.");
+    if (product.source !== "manual") return sendMessage(env, chatId, "موجودی محصول Paglu باید از API تأمین‌کننده دریافت شود؛ موجودی API را دستی override نمی‌کنیم.");
+    await env.DB.prepare("UPDATE products SET manual_stock = ?1, available_stock = ?1, updated_at = ?2 WHERE service_id = ?3 AND environment = ?4")
+      .bind(stock, nowIso(), id, resolveAppMode(env)).run();
+    await writeAudit(env.DB, adminId, "product.stock.updated", "product", id, { stock });
+    return sendMessage(env, chatId, `موجودی ${id} به ${stock} تغییر کرد.`);
+  }
+  if (!column) return sendMessage(env, chatId, "فیلد ناشناخته است. از /producthelp استفاده کن.");
+  await env.DB.prepare(`UPDATE products SET ${column} = ?1, updated_at = ?2 WHERE service_id = ?3 AND environment = ?4`)
+    .bind(parsed, nowIso(), id, resolveAppMode(env)).run();
+  await writeAudit(env.DB, adminId, "product.updated", "product", id, { field });
+  return sendMessage(env, chatId, `فیلد ${field} برای محصول ${id} به‌روزرسانی شد.`);
+}
+
+async function setProductVisibility(env, chatId, adminId, id, visible) {
+  if (!id) return sendMessage(env, chatId, "شناسه محصول را وارد کن.");
+  const result = await env.DB.prepare(
+    "UPDATE products SET visible = ?1, updated_at = ?2 WHERE service_id = ?3 AND environment = ?4"
+  ).bind(visible ? 1 : 0, nowIso(), id, resolveAppMode(env)).run();
+  if (!Number(result.meta?.changes || 0)) return sendMessage(env, chatId, "محصول پیدا نشد.");
+  await writeAudit(env.DB, adminId, visible ? "product.shown" : "product.hidden", "product", id);
+  return sendMessage(env, chatId, visible ? "محصول دوباره نمایش داده می‌شود." : "محصول از کاتالوگ مخفی شد.");
+}
+
+async function deleteManualProduct(env, chatId, adminId, id) {
+  if (!id) return sendMessage(env, chatId, "شناسه محصول را وارد کن.");
+  const result = await env.DB.prepare(
+    "DELETE FROM products WHERE service_id = ?1 AND source = 'manual' AND environment = ?2"
+  ).bind(id, resolveAppMode(env)).run();
+  if (!Number(result.meta?.changes || 0)) return sendMessage(env, chatId, "محصول دستی پیدا نشد؛ محصولات Paglu از این دستور حذف نمی‌شوند.");
+  await writeAudit(env.DB, adminId, "product.manual.deleted", "product", id);
+  return sendMessage(env, chatId, "محصول دستی حذف شد.");
+}
+
+async function createManualOrder(env, chatId, adminId, text) {
+  const [targetId, title, amount, currency, ...noteParts] = parsePipeArgs(text, "/manualorder");
+  const note = noteParts.join("|");
+  if (!targetId || !title || !amount || !currency) {
+    return sendMessage(env, chatId, "فرمت: /manualorder TELEGRAM_ID|عنوان سفارش|مبلغ|ارز|یادداشت اختیاری");
+  }
+  if (!/^\d+(?:[.,]\d{1,8})?$/.test(amount)) return sendMessage(env, chatId, "مبلغ نامعتبر است.");
+  const orderId = `manual_${newId()}`;
+  const environment = resolveAppMode(env);
+  await env.DB.prepare(
+    "INSERT OR IGNORE INTO users(telegram_id, status) VALUES (?1, 'active')"
+  ).bind(String(targetId)).run();
+  await env.DB.prepare(
+    `INSERT INTO orders(
+      id, telegram_id, service_id, quantity, currency, sale_price_minor,
+      price_snapshot_json, idempotency_key, status, environment
+    ) VALUES (?1, ?2, 'MANUAL_ORDER', 1, ?3, NULL, ?4, ?5, 'manual_pending', ?6)`
+  ).bind(
+    orderId, String(targetId), currency.toUpperCase(),
+    JSON.stringify({ manual: true, title, amount_text: amount.replace(",", "."), note, created_by: String(adminId) }),
+    newId(), environment
+  ).run();
+  await writeAudit(env.DB, adminId, "order.manual.created", "order", orderId, { targetId, currency });
+  await sendMessage(env, chatId, `سفارش دستی ${orderId} ثبت شد. وضعیت: در انتظار اقدام مدیر.`);
+  try {
+    await sendMessage(env, targetId, `[brand] سفارش اختصاصی برای شما ثبت شد.\nعنوان: ${title}\nمبلغ: ${amount} ${currency.toUpperCase()}\nوضعیت: در انتظار تکمیل توسط پشتیبانی${note ? `\nتوضیح: ${note}` : ""}`);
+  } catch {
+    await sendMessage(env, chatId, "سفارش ذخیره شد، اما پیام به مشتری ارسال نشد. ممکن است مشتری هنوز ربات را Start نکرده باشد.");
+  }
+}
+
+async function deliverManualOrder(env, chatId, adminId, text) {
+  const separator = text.indexOf("|");
+  if (separator < 0) return sendMessage(env, chatId, "فرمت: /deliverorder ORDER_ID|متن یا کد تحویل");
+  const orderId = text.slice("/deliverorder".length, separator).trim();
+  const delivery = text.slice(separator + 1).trim();
+  if (!orderId || !delivery) return sendMessage(env, chatId, "شناسه سفارش و متن تحویل الزامی است.");
+  const order = await env.DB.prepare(
+    "SELECT * FROM orders WHERE id = ?1 AND environment = ?2 AND status = 'manual_pending'"
+  ).bind(orderId, resolveAppMode(env)).first();
+  if (!order) return sendMessage(env, chatId, "سفارش دستی در انتظار تحویل پیدا نشد.");
+  try {
+    await sendMessage(env, order.telegram_id, `[shield] تحویل سفارش ${orderId}\n\n${delivery}`);
+  } catch {
+    return sendMessage(env, chatId, "ارسال به مشتری ناموفق بود؛ وضعیت سفارش تغییر نکرد.");
+  }
+  await env.DB.prepare(
+    "UPDATE orders SET status = 'delivered', delivered_products_json = ?1, updated_at = ?2 WHERE id = ?3 AND environment = ?4"
+  ).bind(JSON.stringify([delivery]), nowIso(), orderId, resolveAppMode(env)).run();
+  await writeAudit(env.DB, adminId, "order.manual.delivered", "order", orderId);
+  return sendMessage(env, chatId, `تحویل سفارش ${orderId} ثبت شد.`);
+}
+
+async function setPremiumEmoji(env, chatId, adminId, text) {
+  const [role, emojiId] = parsePipeArgs(text, "/setemoji");
+  const roles = ["brand", "sparkle", "product", "available", "unavailable", "premium", "lightning", "shield"];
+  if (!roles.includes(role) || !/^\d{5,30}$/.test(emojiId || "")) {
+    return sendMessage(env, chatId, "فرمت: /setemoji role|custom_emoji_id\nنقش‌ها: " + roles.join(", "));
+  }
+  await setSetting(env.DB, `emoji_${role}`, emojiId, adminId);
+  await writeAudit(env.DB, adminId, "emoji.custom_id.updated", "app_setting", `emoji_${role}`);
+  const premiumStatus = env.TELEGRAM_OWNER_PREMIUM === "YES"
+    ? "پیش‌نیاز Premium مالک فعال اعلام شده است."
+    : "شناسه ذخیره شد، اما تا تأیید Premium بودن مالک، پیام‌ها از ایموجی استاندارد استفاده می‌کنند.";
+  return sendMessage(env, chatId, `شناسه ایموجی ${role} ذخیره شد.\n${premiumStatus}`);
+}
+
+async function adminEmojiHelp(env, chatId) {
+  return sendMessage(env, chatId,
+    "✨ تنظیم ایموجی‌های اختصاصی\n\n/setemoji brand|CUSTOM_EMOJI_ID\nنقش‌های مجاز: brand, sparkle, product, available, unavailable, premium, lightning, shield\n\nبرای ارسال Custom Emoji در پیام خصوصی ربات، مالک ربات باید Telegram Premium داشته باشد و شناسه واقعی ایموجی از بسته تلگرام ثبت شود. در غیر این صورت Unicode fallback نمایش داده می‌شود.",
+    { reply_markup: adminMenuMarkup }
+  );
+}
+
+async function handleCallback(env, query) {
+  const data = String(query.data || "");
+  const chatId = query.message?.chat?.id;
+  const userId = query.from?.id;
+  await answerCallbackQuery(env, query.id).catch(() => {});
+
+  if (data === "products:back") return showProducts(env, chatId);
+
+  if (data.startsWith("product:")) {
+    return showProduct(env, chatId, data.slice("product:".length));
+  }
+
+  if (data.startsWith("buy:")) {
+    return beginPurchase(env, chatId, userId, data.slice("buy:".length));
+  }
+
+  if (data.startsWith("membership:")) {
+    return beginPurchase(env, chatId, userId, data.slice("membership:".length));
+  }
+
+  if (data.startsWith("testpay:")) {
+    if (resolveAppMode(env) !== "sandbox") {
+      return sendMessage(env, chatId, "این عملیات فقط در محیط آزمایشی مجاز است.");
+    }
+    const orderId = data.slice("testpay:".length);
+    const order = await env.DB.prepare(
+      "SELECT * FROM orders WHERE id = ?1 AND telegram_id = ?2 AND environment = 'sandbox'"
+    ).bind(orderId, String(userId)).first();
+    if (!order || order.status !== "sandbox_awaiting_test_payment") {
+      return sendMessage(env, chatId, "سفارش آزمایشی معتبر یا در انتظار پرداخت پیدا نشد.");
+    }
+    const delivery = createSandboxDelivery(orderId, order.quantity);
+    await env.DB.prepare(
+      `UPDATE orders SET status = 'delivered', delivered_products_json = ?1, updated_at = ?2
+       WHERE id = ?3 AND environment = 'sandbox'`
+    ).bind(JSON.stringify(delivery), nowIso(), orderId).run();
+    return sendMessage(env, chatId, `✅ پرداخت و تحویل شبیه‌سازی شد.\n\nکدهای آزمایشی:\n${delivery.join("\n")}\n\nاین کدها واقعی نیستند.`);
+  }
+
+  if (data === "admin:products" || data === "admin:manualorder" || data === "admin:emoji") {
+    if (String(userId) !== String(env.ADMIN_TELEGRAM_ID || "")) return sendMessage(env, chatId, "دسترسی غیرمجاز.");
+    if (data === "admin:products") return adminProductHelp(env, chatId);
+    if (data === "admin:manualorder") return sendMessage(env, chatId, "برای ثبت سفارش دستی:\n/manualorder TELEGRAM_ID|عنوان سفارش|مبلغ|ارز|یادداشت اختیاری\n\nبرای تحویل:\n/deliverorder ORDER_ID|متن تحویل");
+    return adminEmojiHelp(env, chatId);
+  }
+
+  if (data === "admin:status" || data === "admin:sandbox" || data === "admin:margin") {
+    if (String(userId) !== String(env.ADMIN_TELEGRAM_ID || "")) {
+      return sendMessage(env, chatId, "دسترسی غیرمجاز.");
+    }
+    if (data === "admin:margin") {
+      const bps = Number(await getSetting(env.DB, "margin_bps", "2000"));
+      return sendMessage(env, chatId, `حاشیه سود واقعی فعلی: ${marginBpsToPercent(bps)}٪\nبرای تغییر از دستور /setmargin 20 استفاده کن.`);
+    }
+    if (data === "admin:sandbox") {
+      return sendMessage(env, chatId, "محیط آزمایش از تنظیم APP_MODE=sandbox فعال می‌شود. سفارش، پرداخت و تحویل آزمایشی به سرویس واقعی وصل نمی‌شوند.");
+    }
+    return sendMessage(env, chatId, `وضعیت: ${resolveAppMode(env)}\nحالت تعمیر: ${await getSetting(env.DB, "maintenance_mode", "false")}`);
+  }
+}
+
+async function handleMessage(env, message) {
+  const chatId = message.chat.id;
+  const user = message.from;
+  const userId = String(user.id);
+  const text = String(message.text || "").trim();
+
+  await ensureUser(env.DB, user);
+
+  if (text === "/start" || text === "/start nexora") {
+    return sendMessage(
+      env,
+      chatId,
+      `[brand] NEXORA | نکسورا\nبه فروشگاه هوشمند محصولات دیجیتال خوش آمدی.\n${resolveAppMode(env) === "sandbox" ? "🧪 ربات در محیط آزمایشی است؛ خریدها واقعی نیستند." : ""}`,
+      { reply_markup: mainMenuMarkup }
+    );
+  }
+
+  if (text === "/admin") {
+    if (userId !== String(env.ADMIN_TELEGRAM_ID || "")) {
+      return sendMessage(env, chatId, "دسترسی غیرمجاز.");
+    }
+    return sendMessage(env, chatId, "پنل مدیریت NEXORA", { reply_markup: adminMenuMarkup });
+  }
+
+  if (text === "/producthelp") {
+    if (userId !== String(env.ADMIN_TELEGRAM_ID || "")) return sendMessage(env, chatId, "دسترسی غیرمجاز.");
+    return adminProductHelp(env, chatId);
+  }
+  if (text.startsWith("/addproduct ")) {
+    if (userId !== String(env.ADMIN_TELEGRAM_ID || "")) return sendMessage(env, chatId, "دسترسی غیرمجاز.");
+    return addManualProduct(env, chatId, userId, text);
+  }
+  if (text.startsWith("/editproduct ")) {
+    if (userId !== String(env.ADMIN_TELEGRAM_ID || "")) return sendMessage(env, chatId, "دسترسی غیرمجاز.");
+    return editProduct(env, chatId, userId, text);
+  }
+  if (text.startsWith("/hideproduct ")) {
+    if (userId !== String(env.ADMIN_TELEGRAM_ID || "")) return sendMessage(env, chatId, "دسترسی غیرمجاز.");
+    return setProductVisibility(env, chatId, userId, text.slice("/hideproduct".length).trim(), false);
+  }
+  if (text.startsWith("/showproduct ")) {
+    if (userId !== String(env.ADMIN_TELEGRAM_ID || "")) return sendMessage(env, chatId, "دسترسی غیرمجاز.");
+    return setProductVisibility(env, chatId, userId, text.slice("/showproduct".length).trim(), true);
+  }
+  if (text.startsWith("/deleteproduct ")) {
+    if (userId !== String(env.ADMIN_TELEGRAM_ID || "")) return sendMessage(env, chatId, "دسترسی غیرمجاز.");
+    return deleteManualProduct(env, chatId, userId, text.slice("/deleteproduct".length).trim());
+  }
+  if (text.startsWith("/manualorder ")) {
+    if (userId !== String(env.ADMIN_TELEGRAM_ID || "")) return sendMessage(env, chatId, "دسترسی غیرمجاز.");
+    return createManualOrder(env, chatId, userId, text);
+  }
+  if (text.startsWith("/deliverorder ")) {
+    if (userId !== String(env.ADMIN_TELEGRAM_ID || "")) return sendMessage(env, chatId, "دسترسی غیرمجاز.");
+    return deliverManualOrder(env, chatId, userId, text);
+  }
+  if (text.startsWith("/setemoji ")) {
+    if (userId !== String(env.ADMIN_TELEGRAM_ID || "")) return sendMessage(env, chatId, "دسترسی غیرمجاز.");
+    return setPremiumEmoji(env, chatId, userId, text);
+  }
+  if (text === "/emojihelp") {
+    if (userId !== String(env.ADMIN_TELEGRAM_ID || "")) return sendMessage(env, chatId, "دسترسی غیرمجاز.");
+    return adminEmojiHelp(env, chatId);
+  }
+
+  if (text.startsWith("/setmargin")) {
+    if (userId !== String(env.ADMIN_TELEGRAM_ID || "")) {
+      return sendMessage(env, chatId, "دسترسی غیرمجاز.");
+    }
+    const value = text.split(/\s+/)[1];
+    if (value === undefined) {
+      return sendMessage(env, chatId, "روش استفاده: /setmargin 20");
+    }
+    try {
+      const bps = parseMarginPercentToBps(value);
+      await setSetting(env.DB, "margin_bps", bps, userId);
+      await writeAudit(env.DB, userId, "margin.updated", "app_setting", "margin_bps", { margin_bps: bps });
+      return sendMessage(env, chatId, `حاشیه سود واقعی به ${marginBpsToPercent(bps)}٪ تغییر کرد. این مقدار روی سفارش‌های جدید اعمال می‌شود.`);
+    } catch {
+      return sendMessage(env, chatId, "درصد نامعتبر است. عددی از ۰ تا کمتر از ۱۰۰ با حداکثر دو رقم اعشار وارد کن.");
+    }
+  }
+
+  if (text === "🛒 خرید محصول") return showProducts(env, chatId);
+
+  if (text === "💰 کیف پول من") {
+    const row = await env.DB.prepare(
+      `SELECT
+        COALESCE(SUM(CASE WHEN entry_type = 'credit' THEN amount_minor ELSE -amount_minor END), 0) AS balance
+       FROM wallet_ledger WHERE telegram_id = ?1 AND environment = ?2`
+    ).bind(userId, resolveAppMode(env)).first();
+    return sendMessage(env, chatId, `موجودی اعتباری: ${row?.balance ?? 0} واحد خرد\nواحد پول و نمایش نهایی هنوز باید تنظیم شود.`, { reply_markup: mainMenuMarkup });
+  }
+
+  if (text === "📦 سفارش‌های من") {
+    const result = await env.DB.prepare(
+      `SELECT id, service_id, status, created_at FROM orders
+       WHERE telegram_id = ?1 AND environment = ?2
+       ORDER BY created_at DESC LIMIT 10`
+    ).bind(userId, resolveAppMode(env)).all();
+    const orders = result.results || [];
+    const body = orders.length
+      ? orders.map((o) => `• ${o.service_id} — ${o.status} — ${o.id}`).join("\n")
+      : "هنوز سفارشی ثبت نشده است.";
+    return sendMessage(env, chatId, body, { reply_markup: mainMenuMarkup });
+  }
+
+  if (text === "🎫 پشتیبانی") {
+    const ticketId = newId();
+    await env.DB.prepare(
+      "INSERT INTO tickets(id, telegram_id, subject, status, environment) VALUES (?1, ?2, 'درخواست پشتیبانی', 'open', ?3)"
+    ).bind(ticketId, userId, resolveAppMode(env)).run();
+    return sendMessage(env, chatId, `تیکت شما با شناسه ${ticketId} ایجاد شد. پیام بعدی‌ات را ارسال کن تا به تیکت متصل شود.`, { reply_markup: mainMenuMarkup });
+  }
+
+  if (text === "📢 عضویت در کانال") {
+    return sendMessage(env, chatId, `کانال رسمی:\nhttps://t.me/${CHANNEL(env).replace("@", "")}`, { reply_markup: mainMenuMarkup });
+  }
+
+  if (text === "🔑 API من") {
+    return sendMessage(env, chatId, "این بخش برای API اختصاصی مشتری است و تا تعیین مشخصات دسترسی، غیرفعال می‌ماند.", { reply_markup: mainMenuMarkup });
+  }
+
+  if (text === "🎁 دعوت و کسب اعتبار") {
+    try {
+      const bot = await getMe(env);
+      return sendMessage(env, chatId, `لینک دعوت شما:\nhttps://t.me/${bot.username}?start=ref_${userId}\n\nشرایط و مبلغ پاداش هنوز توسط مدیر تنظیم نشده است.`, { reply_markup: mainMenuMarkup });
+    } catch {
+      return sendMessage(env, chatId, "لینک دعوت پس از اتصال ربات فعال می‌شود.", { reply_markup: mainMenuMarkup });
+    }
+  }
+
+  if (text === "📘 راهنمای استفاده") {
+    return sendMessage(env, chatId, "۱. محصولات را مشاهده کن.\n۲. جزئیات و موجودی را بررسی کن.\n۳. برای خرید، عضویت کانال بررسی می‌شود.\n۴. سفارش و پرداخت طبق دستور ربات انجام می‌شود.\n\nدر محیط آزمایشی هیچ پرداخت واقعی انجام نمی‌شود.", { reply_markup: mainMenuMarkup });
+  }
+
+  const openTicket = await env.DB.prepare(
+    `SELECT id FROM tickets
+     WHERE telegram_id = ?1 AND environment = ?2 AND status IN ('open','waiting_admin','waiting_user')
+     ORDER BY updated_at DESC LIMIT 1`
+  ).bind(userId, resolveAppMode(env)).first();
+
+  if (openTicket && (message.text || message.photo || message.document)) {
+    await env.DB.prepare(
+      `INSERT INTO ticket_messages(id, ticket_id, sender_telegram_id, message_text, telegram_file_id)
+       VALUES (?1, ?2, ?3, ?4, ?5)`
+    ).bind(
+      newId(),
+      openTicket.id,
+      userId,
+      message.text || null,
+      message.photo?.at(-1)?.file_id || message.document?.file_id || null
+    ).run();
+    await env.DB.prepare(
+      "UPDATE tickets SET status = 'waiting_admin', updated_at = ?1 WHERE id = ?2"
+    ).bind(nowIso(), openTicket.id).run();
+    return sendMessage(env, chatId, "پیامت به تیکت پشتیبانی اضافه شد.");
+  }
+
+  return sendMessage(env, chatId, "گزینه موردنظر را از منوی اصلی انتخاب کن.", { reply_markup: mainMenuMarkup });
+}
+
+export async function handleUpdate(env, update) {
+  if (update.message) return handleMessage(env, update.message);
+  if (update.callback_query) return handleCallback(env, update.callback_query);
+}

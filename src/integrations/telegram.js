@@ -1,0 +1,114 @@
+const EMOJI_FALLBACKS = {
+  brand: "✨",
+  sparkle: "💎",
+  product: "🛍️",
+  available: "🟢",
+  unavailable: "🔴",
+  premium: "🌟",
+  lightning: "⚡",
+  shield: "🛡️"
+};
+
+const EMOJI_TOKEN = /\[(brand|sparkle|product|available|unavailable|premium|lightning|shield)\]/g;
+
+async function getConfiguredEmojiIds(env) {
+  if (env.TELEGRAM_OWNER_PREMIUM !== "YES" || !env.DB) return {};
+  try {
+    const result = await env.DB.prepare(
+      "SELECT setting_key, setting_value FROM app_settings WHERE setting_key LIKE 'emoji_%'"
+    ).all();
+    const ids = {};
+    for (const row of result.results || []) {
+      const role = row.setting_key.slice("emoji_".length);
+      if (Object.hasOwn(EMOJI_FALLBACKS, role) && /^\d{5,30}$/.test(String(row.setting_value))) {
+        ids[role] = String(row.setting_value);
+      }
+    }
+    return ids;
+  } catch {
+    return {};
+  }
+}
+
+export async function applyPremiumEmojiTokens(env, text) {
+  const ids = await getConfiguredEmojiIds(env);
+  const entities = [];
+  let output = "";
+  let cursor = 0;
+  for (const match of String(text).matchAll(EMOJI_TOKEN)) {
+    const [token, role] = match;
+    const start = match.index;
+    output += String(text).slice(cursor, start);
+    const fallback = EMOJI_FALLBACKS[role];
+    const offset = output.length; // Telegram entity offsets are UTF-16 code units.
+    output += fallback;
+    if (ids[role]) {
+      entities.push({
+        type: "custom_emoji",
+        offset,
+        length: fallback.length,
+        custom_emoji_id: ids[role]
+      });
+    }
+    cursor = start + token.length;
+  }
+  output += String(text).slice(cursor);
+  return { text: output, entities };
+}
+
+async function callTelegram(env, method, body) {
+  if (!env.TELEGRAM_BOT_TOKEN) throw new Error("TELEGRAM_BOT_TOKEN_MISSING");
+
+  const response = await fetch(
+    `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    }
+  );
+
+  const payload = await response.json().catch(() => null);
+  if (!response.ok || !payload?.ok) {
+    const error = new Error(payload?.description || `TELEGRAM_${method}_FAILED`);
+    error.status = response.status;
+    throw error;
+  }
+  return payload.result;
+}
+
+export async function sendMessage(env, chatId, text, extra = {}) {
+  const { text: renderedText, entities } = await applyPremiumEmojiTokens(env, text);
+  const body = { chat_id: chatId, text: renderedText, ...extra };
+  if (entities.length && !body.entities) body.entities = entities;
+  try {
+    return await callTelegram(env, "sendMessage", body);
+  } catch (error) {
+    // If Telegram rejects a custom emoji entity (unsupported owner/account or stale ID),
+    // retry once using the ordinary Unicode fallback without custom entities.
+    if (entities.length && /custom emoji|custom_emoji|entity|can't parse entities|cannot parse entities/i.test(error.message)) {
+      const fallback = { ...body };
+      delete fallback.entities;
+      return callTelegram(env, "sendMessage", fallback);
+    }
+    throw error;
+  }
+}
+
+export function answerCallbackQuery(env, callbackQueryId, text = "") {
+  return callTelegram(env, "answerCallbackQuery", {
+    callback_query_id: callbackQueryId,
+    text
+  });
+}
+
+export function getChatMember(env, chatId, userId) {
+  return callTelegram(env, "getChatMember", {
+    chat_id: chatId,
+    user_id: userId
+  });
+}
+
+export function getMe(env) {
+  return callTelegram(env, "getMe", {});
+}
