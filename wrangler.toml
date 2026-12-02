@@ -12,7 +12,7 @@ PAGLU_API_BASE = "https://lootpaglu.in"
 binding = "DB"
 database_name = "nexora-sandbox"
 # Replace this value with the real nexora-sandbox D1 database ID from Cloudflare.
-database_id = "REPLACE_WITH_SANDBOX_D1_DATABASE_ID"
+database_id = "00b173f6-ba4e-42c4-b272-11d2ae1a5c4b"
 migrations_dir = "migrations"
 
 [observability]
