@@ -31,7 +31,7 @@ async function showInvoice(env,c,order){
     "⏳ اعتبار فاکتور: ۱۵ دقیقه از صدور","کد پیگیری: "+order.id,"",
     "هیچ پولی واریز نکن. شماره کارت واقعی در این نسخه نمایش داده نمی‌شود.",
     "در جریان واقعی باید از رسید تصویر بگیری؛ برای این تست فقط گزینهٔ رسید ساختگی را استفاده کن."
-  ].join("\n"),{reply_markup:inline([button("✅ واریز کردم (آزمایشی)","trx:upload:"+order.id)],[button("📌 پیگیری رسید","trx:status:"+order.id)])});
+  ].join("\n"),{reply_markup:inline([button("💰 پرداخت از کیف پول نمونه","twv:pay:"+order.id)],[button("✅ واریز کردم (آزمایشی)","trx:upload:"+order.id)],[button("📌 پیگیری رسید","trx:status:"+order.id)])});
 }
 async function createInvoice(env,chat,who,id,n,checkoutKey,deps){
   if(!await deps.contact(who))return deps.register(chat.id,who);
