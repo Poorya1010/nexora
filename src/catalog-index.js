@@ -1,4 +1,4 @@
-import { fetchLivePagluCatalog,livePagluCatalogReadiness,readFreshLivePagluCatalog } from "./core/live-paglu-catalog.js";
+import { fetchLivePagluCatalog,livePagluCatalogReadiness,readFreshLivePagluCatalog,catalogProductSelector } from "./core/live-paglu-catalog.js";
 import { answerCallbackQuery,getMe,sendMessage,sendProtectedMessage } from "./integrations/telegram.js";
 import { connectCatalog } from "./core/catalog-bootstrap.js";
 import { countFa } from "./bot/brand.js";
@@ -196,16 +196,18 @@ export function createCatalogWorker({catalogFetch=fetchLivePagluCatalog,now=Date
     let products;
     try{products=await items(e);}catch{}
     if(!products)return reply("⚪ موجودی تازه از تأمین‌کننده تأیید نشد. کمی بعد دوباره امتحان کن.",buttons([[B("🔄 تلاش دوباره","nxc:0"),B(HOME,"nxc:home")]]));
-    const key=products.length?await selectionKey(products):"";
     const size=6,pages=Math.max(1,Math.ceil(products.length/size));
     if(card){
       const j=Number(card[2]),item=products[j];
-      if(!item||card[1]!==key)return reply("فهرست محصولات تغییر کرده. دوباره از فهرست انتخاب کن.",buttons([[B(PRODUCTS,"nxc:0"),B(HOME,"nxc:home")]]));
+      if(!item||(card[1]!==await catalogProductSelector(item)&&card[1]!==await selectionKey(products)))return reply("فهرست محصولات تغییر کرده. دوباره از فهرست انتخاب کن.",buttons([[B(PRODUCTS,"nxc:0"),B(HOME,"nxc:home")]]));
       return reply("✦ جزئیات محصول\n\n"+item.name+"\n"+stockLine(item.stock)+"\n\nموجودی ممکن است تا دو دقیقه پیش بررسی شده باشد. قیمت و خرید در این نسخه فعال نیست.",buttons([[B("‹ برگشت به فهرست","nxc:"+Math.floor(j/size)),B(HOME,"nxc:home")]]));
     }
     const i=Math.min(p?Number(p[1]):0,pages-1),start=i*size;
     const nav=[...(i>0?[B("‹ قبلی","nxc:"+(i-1))]:[]),...(i+1<pages?[B("بعدی ›","nxc:"+(i+1))]:[])];
-    const tiles=products.slice(start,start+size).map((item,offset)=>[B(productLabel(item),"nxc:item:"+key+":"+(start+offset))]);
+    const tiles=(await Promise.all(products.slice(start,start+size).map(async(item,offset)=>{
+      const key=await catalogProductSelector(item);
+      return key?[B(productLabel(item),"nxc:item:"+key+":"+(start+offset))]:null;
+    }))).filter(Boolean);
     return reply(["🛍️ محصولات نکسورا","صفحهٔ "+countFa(i+1)+" از "+countFa(pages),
       tiles.length?"روی نام محصول بزن تا جزئیات و موجودی‌اش را ببینی.\n🟢 موجود · 🔴 ناموجود · ⚪ نامشخص":"هیچ محصولی برای نمایش برنگشت."
     ].join("\n\n"),buttons([...tiles,...(nav.length?[nav]:[]),[B("نمایش دوباره","nxc:"+i),B(HOME,"nxc:home")]]));
