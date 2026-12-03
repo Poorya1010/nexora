@@ -59,3 +59,10 @@ export const adminMenuMarkup = {
     [{ text: "🧪 راهنمای محیط آزمایش", callback_data: "admin:sandbox" }]
   ]
 };
+
+export const sandboxAdminMenuMarkup = {
+  inline_keyboard: [
+    ...adminMenuMarkup.inline_keyboard,
+    [{ text: "📣 پیش‌نمایش اعلان تحویل", callback_data: "admin:alertpreview", style: "primary" }]
+  ]
+};
