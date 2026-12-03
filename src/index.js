@@ -1,3 +1,4 @@
+import { phase7Sandbox } from "./bot/phase7-stockout.js";
 import { fullSandbox } from "./bot/package-admin.js";
 import { syncSandboxCatalogSnapshot } from "./core/package-pricing.js";
 import { pruneSandboxActionLimits } from "./core/package-operations.js";
@@ -93,14 +94,23 @@ export default {
           checks.sandbox_package_schema_ready = Number(schema?.n) === 2;
         } catch { checks.sandbox_package_schema_ready = false; }
       }
+      if (phase7Sandbox(env)) {
+        try {
+          const schema = await env.DB.prepare(`SELECT COUNT(*) n FROM sqlite_master WHERE name IN
+            ('sandbox_coupons','sandbox_coupon_selections','sandbox_coupon_reserve_invoice','sandbox_coupon_check_before_delivery',
+             'sandbox_coupon_clear_after_redemption','sandbox_withdrawals','sandbox_announcement_staging','sandbox_delivery_resend')`).first();
+          checks.sandbox_phase7_schema_ready=Number(schema?.n)===8;
+        } catch { checks.sandbox_phase7_schema_ready=false; }
+      }
       const ready = checks.database_binding && checks.database_reachable &&
         checks.core_schema_ready && checks.catalog_schema_ready && checks.telegram_bot_token_configured &&
-        checks.webhook_secret_configured && checks.sandbox_package_schema_ready !== false;
+        checks.webhook_secret_configured && checks.sandbox_package_schema_ready !== false && checks.sandbox_phase7_schema_ready !== false;
       const missing = Object.entries(checks)
         .filter(([key, value]) => ["database_binding", "database_reachable", "core_schema_ready", "catalog_schema_ready", "telegram_bot_token_configured"].includes(key) && value !== true)
         .map(([key]) => key);
       if (!checks.webhook_secret_configured) missing.push("webhook_secret_configured");
       if (checks.sandbox_package_schema_ready === false) missing.push("sandbox_package_schema_ready");
+      if (checks.sandbox_phase7_schema_ready === false) missing.push("sandbox_phase7_schema_ready");
 
       return json({
         ok: true,

@@ -1,3 +1,9 @@
+import { phase7Sandbox, handlePhase7StockoutCommand } from "./phase7-stockout.js";
+import { quoteSandboxCoupon, isSandboxCouponConflict, handlePhase7CouponCallback, handlePhase7CouponMessage } from "./phase7-coupons.js";
+import { handleSandboxWalletCommand, handleSandboxWalletCallback } from "./phase7-wallet.js";
+import { phase7AdminFormsCallback, phase7AdminFormsMessage } from "./phase7-admin-forms.js";
+import { handleSandboxAnnouncementAdmin, handleSandboxAnnouncementCommand, stageSandboxStockAnnouncement, stageSandboxDeliveryAnnouncement } from "./phase7-announcements.js";
+import { supplierStageReadiness, probeSupplierStage, quoteStagedSupplierProduct } from "../core/phase7-supplier.js";
 import { showAdminDossier, handleAdminDossierCallback, handleAdminDossierMessage } from "./admin-dossier.js";
 import { adminTicketCallback, adminTicketMessage } from "./admin-tickets-ui.js";
 import { handleSandboxAdminQuickUI } from "./admin-quick-ui.js";
@@ -334,11 +340,13 @@ async function showProduct(env, chatId, serviceId) {
   const margin = mode === "sandbox" ? Number(await getSetting(env.DB, "margin_bps", "2000")) : 0;
   const quote = fullSandbox(env) ? makeSandboxStarQuote({product,...await quoteContext(env)}) : null;
   const canBuy = stockInfo(product).key === "available" && (!fullSandbox(env) || Boolean(quote));
+  const details = productDetailsMarkup(serviceId,canBuy?product.available_stock:0);
+  if(phase7Sandbox(env)&&Number(chatId)>0) details.inline_keyboard.push([{text:"🎟 وارد کردن کد تخفیف",callback_data:"cp:enter"}]);
   await sendMessage(
     env,
     chatId,
     productMessage(product, fullSandbox(env) ? offerLabel(quote) : priceView(product,mode,margin)),
-    { reply_markup: productDetailsMarkup(serviceId, canBuy ? product.available_stock : 0) }
+    { reply_markup: details }
   );
 }
 
@@ -398,9 +406,18 @@ async function beginPurchase(env, chatId, userId, serviceId, checkoutKey) {
     const quote = makeSandboxStarQuote({product,...await quoteContext(env)});
     if (!quote) return sendMessage(env,chatId,"مبلغ آزمایشی معتبر نیست. سفارشی ثبت نشد.");
     await env.DB.prepare("INSERT OR IGNORE INTO users (telegram_id) VALUES (?1)").bind(String(userId)).run();
-    const order = await createSandboxStarsOrder(env,{
-      userId,product,checkoutKey,stars:quote.amountXtr,snapshot:{...quote,margin_bps:quote.marginBps}
-    });
+    const promo = phase7Sandbox(env) ? await quoteSandboxCoupon(env,{userId,productId:serviceId,stars:quote.amountXtr}) : null;
+    if(promo?.reason) return sendMessage(env,chatId,promo.reason,{reply_markup:{inline_keyboard:[[{text:"🎟 کد دیگر",callback_data:"cp:enter"}]]}});
+    let order;
+    try {
+      order = await createSandboxStarsOrder(env,{
+        userId,product,checkoutKey,stars:promo?.stars??quote.amountXtr,
+        snapshot:{...quote,margin_bps:quote.marginBps,...(promo?.coupon?{coupon:promo.coupon}:{})}
+      });
+    } catch(e) {
+      if(phase7Sandbox(env)&&isSandboxCouponConflict(e))return sendMessage(env,chatId,"این کد همین حالا رزرو یا استفاده شد. وضعیت کد را بررسی کن یا کد دیگری وارد کن.");
+      throw e;
+    }
     return renderSandboxStarsOrder(env,chatId,order);
   }
 
@@ -527,7 +544,11 @@ async function editProduct(env, chatId, adminId, text) {
     if(fullSandbox(env)) {
       const before = Number(product.manual_stock ?? 0);
       const kind = before > 0 && stock === 0 ? "stock" : before === 0 && stock > 0 ? "restock" : null;
-      if(kind) await stageSandboxNotice(env,{kind,eventKey:newId()});
+      if(kind){
+        const eventKey=newId();
+        await stageSandboxNotice(env,{kind,eventKey});
+        if(phase7Sandbox(env))await stageSandboxStockAnnouncement(env,{serviceId:id,before,after:stock,eventKey});
+      }
     }
     return sendMessage(env, chatId, `موجودی ${id} به ${stock} تغییر کرد.`);
   }
@@ -804,6 +825,44 @@ function showAlertPreview(env, chatId) {
   return sendMessage(env, chatId, previewDeliveryNotice());
 }
 
+const phase7FormActions={addProduct:addManualProduct,editProduct,manualOrder:createManualOrder,deliverOrder:deliverManualOrder};
+const phase7Receipt=(env,result,orderId)=>phase7Sandbox(env) ?
+  stageSandboxDeliveryAnnouncement(env,{orderId}).catch(()=>{}).then(()=>result) : result;
+const withdrawPrompt="💸 مبلغ برداشت آزمایشی را عددی، در پاسخ به همین پیام بفرست. اطلاعات بانکی یا نام وارد نکن.";
+
+async function ownerPhase7Tools(env,message) {
+  const who=message.from?.id,c=message.chat;
+  if(c?.type!=="private"||String(c.id)!==String(who))return false;
+  const text=String(message.text||"").trim();
+  const prior=message.reply_to_message?.from?.is_bot===true?message.reply_to_message.text:"";
+  const adjustment=/^💰 تنظیم اعتبار آزمایشی کاربر ([1-9]\d{0,15})\n/.exec(prior||"");
+  if(adjustment&&!text.startsWith("/")&&String(who)===String(env.ADMIN_TELEGRAM_ID||""))
+    return handleSandboxWalletCommand(env,{...message,text:"/walletadjust "+adjustment[1]+" "+text});
+  if(message.reply_to_message?.from?.is_bot===true&&message.reply_to_message.text===withdrawPrompt&&!text.startsWith("/"))
+    return handleSandboxWalletCommand(env,{...message,text:"/withdraw "+text});
+  const m=/^\/(supplierstatus|suppliercheck)(?:\s+([A-Za-z0-9_-]{1,54}))?$/.exec(text);
+  if(!m)return false;
+  if(String(who)!==String(env.ADMIN_TELEGRAM_ID||""))return true;
+  if(m[1]==="supplierstatus") {
+    const s=supplierStageReadiness(env);
+    await sendMessage(env,c.id,"اتصال فقط‌خواندنی تأمین‌کننده و نرخ ارز: "+(s.readyToProbe?"آمادهٔ تست مجاز":"خاموش یا تنظیمات کافی نیست")+
+      "\nسفارش واقعی، پرداخت و ارسال عمومی غیرفعال‌اند.");
+    return true;
+  }
+  if(!await consumeSandboxAction(env,{actorId:who,action:"supplier-probe",limit:2}))return true;
+  const result=await probeSupplierStage(env,{fetchImpl:fetch,reserveSlot:()=>reserveSupplierSlot(env.DB)});
+  if(!result.ok)await sendMessage(env,c.id,"بررسی فقط‌خواندنی انجام نشد: "+result.reason,{protect_content:true});
+  else {
+    const snapshot=result.snapshot;
+    const q=m[2]?quoteStagedSupplierProduct({snapshot,serviceId:m[2],netIrrPerStar:Number(env.STAGED_NET_IRR_PER_STAR),
+      feeIrr:env.STAGED_EXTRA_FEE_IRR?.match(/^[0-9]+$/)?Number(env.STAGED_EXTRA_FEE_IRR):NaN,
+      marginBps:Number(await getSetting(env.DB,"margin_bps","2000"))}):null;
+    await sendMessage(env,c.id,"خواندن فقط‌خواندنی موفق: "+countFa(snapshot.products.length)+" محصول، نرخ نمونهٔ خوانده‌شده "+countFa(snapshot.fxIrrPerUsdt)+" ریال. "+
+      (m[2]?q?"پیش‌نمایش غیرقابل‌پرداخت: "+countFa(q.amountXtr)+" Stars.":"قیمت قابل محاسبه نیست.":"قیمت زنده برای خرید فعال نشده است."),{protect_content:true});
+  }
+  return true;
+}
+
 async function handleCallback(env, query) {
   const data = String(query.data || "");
   const chatId = query.message?.chat?.id;
@@ -816,11 +875,37 @@ async function handleCallback(env, query) {
       await stageSandboxNotice(env,{kind:"delivery",eventKey:o.id});
       await maybeAwardSandboxReferral(env,awardIds(o));
     },
-    onRefunded:o=>maybeReverseSandboxReferral(env,awardIds(o))
+    onRefunded:o=>maybeReverseSandboxReferral(env,awardIds(o)),
+    afterReceipt:o=>phase7Receipt(env,null,o.id)
   })) return;
+  if (phase7Sandbox(env) && await handlePhase7CouponCallback(env,query)) return;
   if (fullSandbox(env) && await handleAdminDossierCallback(env,query)) return;
   await answerCallbackQuery(env, query.id).catch(() => {});
   if (data.startsWith("admin:") && !privateOwner) return;
+  if(phase7Sandbox(env)){
+    if(await phase7AdminFormsCallback(env,query,phase7FormActions))return;
+    if(await handleSandboxAnnouncementAdmin(env,query))return;
+    if(data==="w7:home"&&privateOwner){
+      await handleSandboxWalletCommand(env,{from:query.from,chat:query.message.chat,text:"/wallet"});
+      return sendMessage(env,chatId,"💸 برای برداشت فقط مبلغ نمونه لازم است.",{reply_markup:{inline_keyboard:[[{text:"ثبت برداشت آزمایشی",callback_data:"w7:withdraw"}]]}});
+    }
+    if(data==="w7:withdraw"&&privateOwner)return sendMessage(env,chatId,withdrawPrompt,{reply_markup:{force_reply:true,selective:true}});
+    if(privateOwner&&String(userId)===String(env.ADMIN_TELEGRAM_ID||"")){
+      const edit=/^w7:user:([1-9]\d{0,15})$/.exec(data);
+      if(edit){
+        const id=edit[1];
+        const target=await env.DB.prepare("SELECT telegram_id FROM users WHERE telegram_id=?1 AND status='active'").bind(id).first();
+        if(!target)return sendMessage(env,chatId,"کاربر فعال آزمایشی پیدا نشد.");
+        const sum=await env.DB.prepare(`SELECT COALESCE(SUM(CASE entry_type WHEN 'credit' THEN amount_minor WHEN 'debit' THEN -amount_minor ELSE 0 END),0) balance
+          FROM wallet_ledger WHERE telegram_id=?1 AND environment='sandbox' AND currency='TESTC'`).bind(id).first();
+        return sendMessage(env,chatId,`💰 تنظیم اعتبار آزمایشی کاربر ${id}\nمانده: ${countFa(sum.balance)} اعتبار نمونه. در Reply با علامت + یا − مبلغ نمونه را بفرست، مثلاً +10 یا -10. این اعتبار پول نیست.`,
+          {protect_content:true,reply_markup:{force_reply:true,selective:true}});
+      }
+      const resend=/^w7:resend:((?:stars_|sandbox_|manual_)[a-f0-9-]{36})$/.exec(data);
+      if(resend)return handleSandboxAnnouncementCommand(env,{chat:query.message.chat,from:query.from,text:"/deliveryresend "+resend[1]});
+    }
+    if(await handleSandboxWalletCallback(env,query))return;
+  }
   if (fullSandbox(env)) {
     if (await adminTicketCallback(env,query)) return;
     if (await handleSandboxAdminQuickUI(env,query)) return;
@@ -848,8 +933,9 @@ async function handleCallback(env, query) {
       let title = "سفارش دستی";
       try { title = plainText(JSON.parse(order.price_snapshot_json)?.title,96) || title; } catch {}
       const codes = syntheticDeliveryCodes(order);
-      return sendTrackedReceipt(env,chatId,order,sandboxReceipt(order,title,codes),
+      const sent=await sendTrackedReceipt(env,chatId,order,sandboxReceipt(order,title,codes),
         {inline_keyboard:[[{text:"‹ سفارش‌های من",callback_data:"orders:list"}]]},codes);
+      return phase7Receipt(env,sent,order.id);
     }
     if (privateOwner && /^wallet:[0-9]{1,6}$/.test(data)) return showSandboxWallet(env,chatId,userId,Number(data.slice(7)));
     if (privateOwner && /^orders:page:[0-9]{1,6}$/.test(data)) return showOwnOrders(env,chatId,userId,Number(data.slice(12)));
@@ -978,6 +1064,19 @@ async function handleMessage(env, message) {
   await ensureUser(env.DB, user);
 
   if (text === "/start" || text === "/start nexora" || invite) return showWelcome(env, chatId);
+  if(phase7Sandbox(env)){
+    if(inPrivate&&/^\/start p_[A-Za-z0-9_-]{1,54}$/.test(text)) return showProduct(env,chatId,text.slice(9));
+    if(await phase7AdminFormsMessage(env,message))return;
+    if(await handlePhase7StockoutCommand(env,message))return;
+    if(await handleSandboxAnnouncementCommand(env,message))return;
+    if(await handlePhase7CouponMessage(env,message,{canCouponProduct:async serviceId=>Boolean(await findProduct(env,serviceId))}))return;
+    if(await ownerPhase7Tools(env,message))return;
+    if(await handleSandboxWalletCommand(env,message)){
+      if(inPrivate&&(text==="/wallet"||text==="💰 کیف پول من"))
+        await sendMessage(env,chatId,"برداشت آزمایشی به حساب بانکی وصل نیست.",{reply_markup:{inline_keyboard:[[{text:"ثبت برداشت آزمایشی",callback_data:"w7:withdraw"}]]}});
+      return;
+    }
+  }
   if (fullSandbox(env)) {
     if (await adminTicketMessage(env,message)) return;
     if (await handleAdminDossierMessage(env,message)) return;

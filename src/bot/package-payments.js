@@ -1,3 +1,4 @@
+import { STOCKOUT_CREDITED, stockoutArmed, stockoutCreditStatements } from "./phase7-stockout.js";
 import { sendTrackedReceipt, syntheticDeliveryCodes, recordSandboxCodeCreation } from "./order-delivery-evidence.js";
 import { BRAND,countFa } from "./brand.js";
 import { plainText } from "./catalog-view.js";
@@ -5,7 +6,7 @@ import { createSandboxDelivery } from "../core/sandbox.js";
 import { answerCallbackQuery,sendMessage } from "../integrations/telegram.js";
 const id=/^stars_[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const PENDING="sandbox_stars_pending", PAID="sandbox_stars_paid", FAILED="sandbox_stars_failed", EXPIRED="sandbox_stars_expired", REFUNDED="sandbox_stars_refunded";
-const labels={[PENDING]:"در انتظار پرداخت آزمایشی",[FAILED]:"پرداخت آزمایشی ناموفق",[EXPIRED]:"مهلت پرداخت تمام شد",delivered:"تحویل آزمایشی انجام شد",[REFUNDED]:"بازپرداخت آزمایشی ثبت شد"};
+const labels={[PENDING]:"در انتظار پرداخت آزمایشی",[FAILED]:"پرداخت آزمایشی ناموفق",[EXPIRED]:"مهلت پرداخت تمام شد",delivered:"تحویل آزمایشی انجام شد",[REFUNDED]:"بازپرداخت آزمایشی ثبت شد",[STOCKOUT_CREDITED]:"موجودی تمام شد؛ اعتبار آزمایشی ثبت شد"};
 const user=x=>/^[1-9]\d{0,15}$/.test(String(x));
 const amount=x=>Number.isSafeInteger(x)&&x>0&&x<=1_000_000;
 const cutoff=()=>new Date(Date.now()-900_000).toISOString();
@@ -50,23 +51,30 @@ export async function renderSandboxStarsOrder(env,chatId,initial){
   let name=o.service_id;
   try{name=JSON.parse(o.price_snapshot_json)?.product_name||name;}catch{}
   const codes=syntheticDeliveryCodes(o);
+  let discount; try {discount=JSON.parse(o.price_snapshot_json)?.quote?.coupon?.discountStars;} catch {}
   const keys=o.status===PENDING?[
     [{text:"✅ شبیه‌سازی پرداخت موفق",callback_data:"pstars:ok:"+o.id,style:"success"}],
     [{text:"✖️ شبیه‌سازی پرداخت ناموفق",callback_data:"pstars:fail:"+o.id,style:"danger"}]
   ]:[];
+  if(o.status===STOCKOUT_CREDITED)keys.push([{text:"💰 کیف پول و درخواست برداشت آزمایشی",callback_data:"w7:home"}]);
   keys.push([{text:"📦 سفارش‌های من",callback_data:"orders:list"},{text:"🎫 پشتیبانی",callback_data:"support:open:payment"}]);
   return sendTrackedReceipt(env,chatId,o,[
     "✦ "+BRAND+" | فاکتور و رسید آزمایشی Stars","📦 "+plainText(name,96),
     "📊 وضعیت: "+(labels[o.status]||"در حال پیگیری"),"🔢 تعداد: "+countFa(o.quantity),
     "⭐ مبلغ: "+countFa(o.sale_price_minor)+" Stars شبیه‌سازی‌شده","🧾 کد پیگیری: "+o.id,
+    ...(Number.isSafeInteger(discount)&&discount>0?["🎟 تخفیف ثبت‌شده: "+countFa(discount)+" Stars آزمایشی"]:[]),
     ...(o.status===PENDING?["⏳ اعتبار فاکتور: ۱۵ دقیقه"]:[]),
+    ...(o.status===STOCKOUT_CREDITED?["", "متأسفیم، در این سناریوی آزمایشی موجودی درست پس از پرداخت تمام شد. محصولی تحویل نشد.",
+      "معادل مبلغ پرداخت شبیه‌سازی‌شده به کیف پول آزمایشی برگشت. می‌توانی گردش اعتبار را ببینی یا درخواست برداشت آزمایشی ثبت کنی. واریز واقعی انجام نمی‌شود."]:[]),
     ...(codes.length?["","🔑 کدهای تحویل آزمایشی:",...codes]:[]),"","🧪 هیچ Stars واقعی جابه‌جا نشده و خریدی از تأمین‌کننده ثبت نشده است."
   ].join("\n"),{inline_keyboard:keys},codes);
 }
 async function settle(env,o,success){
-  const payStatus=success?PAID:FAILED, orderStatus=success?"delivered":FAILED;
+  const shortage=success&&await stockoutArmed(env,o);
+  const payStatus=success?PAID:FAILED, orderStatus=shortage?STOCKOUT_CREDITED:success?"delivered":FAILED;
   const payment="mock_"+o.id, edge=cutoff();
-  const code=success?JSON.stringify(createSandboxDelivery(o.id,o.quantity)):null;
+  const at=new Date().toISOString();
+  const code=success&&!shortage?JSON.stringify(createSandboxDelivery(o.id,o.quantity)):null;
   const r=await env.DB.batch([
     env.DB.prepare(`INSERT INTO payments(id,order_id,expected_amount_minor,currency,status,environment)
       SELECT ?1,id,sale_price_minor,'XTR',?2,'sandbox' FROM orders WHERE id=?3 AND telegram_id=?4
@@ -76,7 +84,8 @@ async function settle(env,o,success){
       WHERE id=?4 AND telegram_id=?5 AND environment='sandbox' AND currency='XTR' AND status=?6
       AND created_at>?7 AND supplier_order_id IS NULL AND EXISTS (SELECT 1 FROM payments WHERE id=?8 AND order_id=orders.id
       AND status=?9 AND expected_amount_minor=orders.sale_price_minor AND currency='XTR' AND environment='sandbox')`)
-      .bind(orderStatus,code,new Date().toISOString(),o.id,o.telegram_id,PENDING,edge,payment,payStatus)
+      .bind(orderStatus,code,at,o.id,o.telegram_id,PENDING,edge,payment,payStatus),
+    ...(shortage?stockoutCreditStatements(env,o,payment,at):[])
   ]);
   return {changed:changes(r[1])===1,order:await refresh(env,await find(env,o.id,o.telegram_id))};
 }
@@ -104,7 +113,7 @@ export async function refundSandboxStarsOrder(env,{adminId,orderId,onRefunded}){
   if(saved?.status===REFUNDED&&onRefunded)await onRefunded(saved);
   return {changed,order:saved};
 }
-export async function handleSandboxStarsCallback(env,q,{preCheckout,onDelivered,onRefunded}={}){
+export async function handleSandboxStarsCallback(env,q,{preCheckout,onDelivered,onRefunded,afterReceipt}={}){
   const raw=String(q?.data||"");
   if(!raw.startsWith("pstars:"))return false;
   await answerCallbackQuery(env,q.id).catch(()=>{});
@@ -133,5 +142,6 @@ export async function handleSandboxStarsCallback(env,q,{preCheckout,onDelivered,
   // Hooks can run again after an interrupted webhook; their storage is idempotent.
   if(o?.status==="delivered"&&action==="ok"&&onDelivered)await onDelivered(o);
   await renderSandboxStarsOrder(env,c.id,o);
+  if(o?.status==="delivered"&&afterReceipt)await afterReceipt(o);
   return true;
 }

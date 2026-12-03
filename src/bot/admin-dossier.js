@@ -1,3 +1,4 @@
+import { phase7Sandbox } from "./phase7-stockout.js";
 import { sendMessage,answerCallbackQuery } from "../integrations/telegram.js";
 import { plainText } from "./catalog-view.js";
 import { countFa } from "./brand.js";
@@ -13,7 +14,7 @@ const home=b("‹ داشبورد","pkgadm:home"), users=b("‹ کاربران","
 const label={active:"فعال",blocked:"مسدود",disabled:"غیرفعال",delivered:"تحویل ثبت شده",manual_pending:"منتظر تحویل دستی",
   sandbox_stars_pending:"منتظر پرداخت",sandbox_awaiting_test_payment:"منتظر پرداخت",sandbox_stars_paid:"پرداخت آزمایشی ثبت شده",
   sandbox_stars_failed:"پرداخت ناموفق",sandbox_payment_failed:"پرداخت ناموفق",sandbox_stars_expired:"فاکتور منقضی",
-  sandbox_stars_refunded:"بازپرداخت آزمایشی ثبت شده",failed:"ناموفق",cancelled:"لغوشده",awaiting_payment:"منتظر پرداخت"};
+  sandbox_stars_refunded:"بازپرداخت آزمایشی ثبت شده",sandbox_stars_stockout_credited:"ناموجود پس از پرداخت؛ اعتبار نمونه برگشت",failed:"ناموفق",cancelled:"لغوشده",awaiting_payment:"منتظر پرداخت"};
 const labelFor=k=>Object.hasOwn(label,k)?label[k]:"نامشخص";
 const parse=s=>{try{return JSON.parse(s)||{};}catch{return {};}};
 const name=u=>plainText([u.first_name,u.last_name].filter(Boolean).join(" "),55)||plainText(u.username,45)||"نام ثبت نشده";
@@ -59,23 +60,34 @@ async function showUser(e,c,id) {
     (SELECT COUNT(*) FROM tickets t WHERE t.telegram_id=u.telegram_id AND t.environment='sandbox') tickets_n
     FROM users u WHERE u.telegram_id=?1`).bind(id).first();
   if(!u)return send(e,c,"پروندهٔ کاربر پیدا نشد.",[[users]]);
+  const lastTicket = phase7Sandbox(e) ? await e.DB.prepare("SELECT id FROM tickets WHERE telegram_id=?1 AND environment='sandbox' ORDER BY updated_at DESC LIMIT 1").bind(id).first() : null;
+  const more = phase7Sandbox(e) ? [[b("💰 اعتبار کاربر","w7:user:"+id),...(lastTicket&&/^[a-f0-9-]{36}$/.test(lastTicket.id)?[b("🎫 آخرین تیکت","at:view:"+lastTicket.id)]:[])]] : [];
   await send(e,c,["👤 پروندهٔ کاربر آزمایشی","نام: "+name(u),"شناسهٔ تلگرام: "+id,"نام کاربری: "+(/^[a-zA-Z0-9_]{1,32}$/.test(u.username||"")?"@"+u.username:"ثبت نشده"),
     "وضعیت: "+labelFor(u.status),"ثبت کاربر: "+time(u.created_at),"آخرین تغییر پرونده: "+time(u.updated_at),
     "سفارش: "+countFa(u.orders_n)+" | تحویل ثبت‌شده: "+countFa(u.delivered_n)+" | تیکت: "+countFa(u.tickets_n)].join("\n"),
-    [[b("🧾 سفارش‌های این کاربر","dos:userorders:"+id+":0")],[users,home]]);
+    [[b("🧾 سفارش‌های این کاربر","dos:userorders:"+id+":0")],...more,[users,home]]);
 }
 const filters={
   all:["همه","1"],wait:["در انتظار","status IN ('sandbox_stars_pending','sandbox_awaiting_test_payment','awaiting_payment','awaiting_review','pending','manual_pending')"],
   done:["تحویل‌شده","status='delivered'"],fail:["ناموفق / منقضی","status IN ('failed','sandbox_stars_failed','sandbox_stars_expired','sandbox_payment_failed','cancelled')"],
-  refund:["بازپرداخت","status='sandbox_stars_refunded'"]
+  refund:["بازپرداخت","status='sandbox_stars_refunded'"],
+  nosend:["ارسال ناموفق",`status='delivered' AND EXISTS (SELECT 1 FROM app_settings ev WHERE ev.setting_key='sandbox.delivery.v1:'||orders.id
+    AND json_extract(CASE WHEN json_valid(ev.setting_value) THEN ev.setting_value ELSE '{}' END,'$.status')='failed')`],
+  noack:["دریافت تأیید نشده",`status='delivered' AND EXISTS (SELECT 1 FROM app_settings ev WHERE ev.setting_key='sandbox.delivery.v1:'||orders.id
+    AND json_extract(CASE WHEN json_valid(ev.setting_value) THEN ev.setting_value ELSE '{}' END,'$.status')='sent'
+    AND json_extract(CASE WHEN json_valid(ev.setting_value) THEN ev.setting_value ELSE '{}' END,'$.acknowledgedAt') IS NULL)`]
+
 };
 async function showOrders(e,c,f="all",page=0,u=null) {
-  if(!Object.hasOwn(filters,f)||(u&&!USER.test(u)))return;
+  if(!Object.hasOwn(filters,f)||(u&&!USER.test(u))||(!phase7Sandbox(e)&&["nosend","noack"].includes(f)))return;
   const rows=list(await e.DB.prepare(`SELECT id,service_id,telegram_id,price_snapshot_json,currency,sale_price_minor,status FROM orders
     WHERE environment='sandbox' AND (?1 IS NULL OR telegram_id=?1) AND `+filters[f][1]+` ORDER BY created_at DESC,id DESC LIMIT ?2 OFFSET ?3`).bind(u,size+1,page*size).all());
   const shown=rows.slice(0,size).filter(o=>ORDER.test(o.id));
   const next=p=>u?"dos:userorders:"+u+":"+p:"dos:orders:"+f+":"+p;
   const nav=u?[[b("‹ پروندهٔ کاربر","dos:user:"+u),orders]]:[["all","wait","done"].map(k=>b(filters[k][0],"dos:orders:"+k+":0")),["fail","refund"].map(k=>b(filters[k][0],"dos:orders:"+k+":0"))];
+  if(!u&&phase7Sandbox(e))nav.push(
+    ["nosend","noack"].map(k=>b(filters[k][0],"dos:orders:"+k+":0")),
+    [b("🔎 کد سفارش","p7f:code"),b("🗓️ فیلتر تاریخ","p7f:date")]);
   await send(e,c,["🧾 "+(u?"سفارش‌های کاربر "+u:"سفارش‌های آزمایشی | "+filters[f][0])+" | صفحهٔ "+countFa(page+1),
     ...(shown.length?shown.map(o=>"• "+product(o)+" | "+labelFor(o.status)+" | "+price(o)):["سفارشی پیدا نشد."])].join("\n"),
     [...shown.map(o=>[b("🧾 "+product(o).slice(0,40)+" · "+o.id.slice(-6),"dos:order:"+o.id)]),...pageNav(page,rows,next),...nav,[home]]);
@@ -89,7 +101,7 @@ async function showOrder(e,c,id) {
   const p=payments.find(x=>id.startsWith("stars_")&&x.id==="mock_"+id&&x.currency==="XTR"&&o.currency==="XTR"&&!o.supplier_order_id&&
     x.expected_amount_minor===o.sale_price_minor&&["sandbox_stars_paid","sandbox_stars_refunded"].includes(x.status));
   const ev=await readDeliveryEvidence(e,id);
-  const pay=o.status==="delivered"||o.status==="sandbox_stars_refunded"?time(p?.created_at):"پرداخت تأییدشده‌ای نیست";
+  const pay=o.status==="delivered"||o.status==="sandbox_stars_refunded"||o.status==="sandbox_stars_stockout_credited"?time(p?.created_at):"پرداخت تأییدشده‌ای نیست";
   const tracked=ev?.status==="sent"?"پذیرش ارسال توسط تلگرام: "+time(ev.at):ev?.status==="failed"?"آخرین تلاش ثبت‌شده ناموفق بود: "+time(ev.at):"پذیرش ارسال توسط تلگرام: مدرکی ثبت نشده";
   const codes=!o.supplier_order_id&&["XTR","TEST"].includes(o.currency)?syntheticDeliveryCodes(o):[];
   const quote=parse(o.price_snapshot_json).quote??{};
@@ -97,6 +109,12 @@ async function showOrder(e,c,id) {
   const rows=[];
   if(USER.test(o.telegram_id))rows.push([b("👤 پروندهٔ کاربر","dos:user:"+o.telegram_id),b("سفارش‌های کاربر","dos:userorders:"+o.telegram_id+":0")]);
   if(p?.status==="sandbox_stars_paid"&&o.status==="delivered")rows.push([b("بازپرداخت آزمایشی…","dos:refund:"+id)]);
+  if(phase7Sandbox(e)){
+    const ticket=await e.DB.prepare("SELECT id FROM tickets WHERE telegram_id=?1 AND environment='sandbox' ORDER BY updated_at DESC LIMIT 1").bind(o.telegram_id).first();
+    if(ticket&&/^[a-f0-9-]{36}$/.test(ticket.id))rows.push([b("🎫 آخرین تیکت این کاربر","at:view:"+ticket.id)]);
+    if(o.status==="manual_pending"&&id.startsWith("manual_"))rows.push([b("✅ تحویل کد آزمایشی","p7f:deliver:"+id)]);
+    if(codes.length)rows.push([b("🔁 درخواست ارسال دوبارهٔ کد تست","w7:resend:"+id)]);
+  }
   rows.push([orders,home]);
   const recorded=ev?.recordedAt;
   await send(e,c,["🧾 پروندهٔ سفارش آزمایشی","شناسهٔ سفارش: "+id,"کاربر: "+plainText(o.telegram_id,16),
