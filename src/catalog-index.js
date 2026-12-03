@@ -1,7 +1,16 @@
 import { fetchLivePagluCatalog,livePagluCatalogReadiness,readFreshLivePagluCatalog } from "./core/live-paglu-catalog.js";
-import { answerCallbackQuery,getMe,sendMessage } from "./integrations/telegram.js";
+import { answerCallbackQuery,getMe,sendMessage,sendProtectedMessage } from "./integrations/telegram.js";
 import { connectCatalog } from "./core/catalog-bootstrap.js";
 import { countFa } from "./bot/brand.js";
+import { freshNobitexRate } from "./core/transfer-rate.js";
+
+function formatToman(irr){
+  const n=BigInt(irr);
+  const fmt=new Intl.NumberFormat("fa-IR");
+  return fmt.format(n/10n)+(n%10n?"٫"+fmt.format(n%10n):"");
+}
+const STATUS_CB="nxa:status";
+const statusMarkup=()=>({reply_markup:{inline_keyboard:[[B("بررسی موجودی و نرخ",STATUS_CB)]]}});
 
 const route="/telegram/webhook";
 const username=/^[A-Za-z][A-Za-z0-9_]{2,28}bot$/i;
@@ -35,7 +44,18 @@ export function createCatalogWorker({catalogFetch=fetchLivePagluCatalog,now=Date
   const handled=new Map();
   const buckets=new Map();
   let identity,identityPending,readPending,snapshot,lastRead=0;
-  let catalogScope=null;
+  let catalogScope=null,ratePending,lastRate=null,lastRateAttempt=null;
+  async function rateForOperator(e){
+    if(e.CATALOG_NOBITEX_READONLY!=="YES"||e.CATALOG_NOBITEX_ORDERBOOK_UNIT!=="IRR")return {status:"off"};
+    const t=now();
+    if(ratePending)return ratePending;
+    if(lastRate&&freshClock(Date.parse(lastRate.observedAt),t,120_000)&&freshClock(lastRateAttempt,t,15_000))return {status:"fresh",quote:lastRate};
+    if(freshClock(lastRateAttempt,t,15_000))return {status:"unavailable"};
+    lastRateAttempt=t;
+    const task=freshNobitexRate({now}).then(quote=>{lastRate=quote;return {status:"fresh",quote};},()=>{lastRate=null;return {status:"unavailable"};});
+    ratePending=task;
+    return task.finally(()=>{if(ratePending===task)ratePending=null;});
+  }
   function allow(id){
     const t=now();
     if(buckets.size>MAX_UPDATES){for(const [k,v] of buckets){if(!freshClock(v.at,t,60_000))buckets.delete(k);}}
@@ -107,7 +127,12 @@ export function createCatalogWorker({catalogFetch=fetchLivePagluCatalog,now=Date
     const who=q?.from??m?.from;
     if(m?.chat?.type!=="private"||!Number.isSafeInteger(who?.id)||who.id<1||m.chat.id!==who.id||who.is_bot)return text("ignored");
     const p=q?/^nxc:(0|[1-9]\d{0,2})$/.exec(q.data??""):null;
-    if(q&&!p)return text("ignored");
+    const message=String(m?.text??"").trim();
+    const adminId=e.CATALOG_OPERATOR_TELEGRAM_ID;
+    const operator=typeof adminId==="string"&&/^[1-9]\d{0,15}$/.test(adminId)&&String(who.id)===adminId;
+    const adminCmd=q?q.data===STATUS_CB:/^\/(?:admin|catalogstatus)(?:@[\w]+)?$/i.test(message);
+    if(adminCmd&&!operator)return text("ignored");
+    if(q&&!p&&!adminCmd)return text("ignored");
     if(!allow(who.id))return text("limited");
     if(!await checkIdentity(e,cfg.username))return text("identity unavailable",503);
     if(handled.has(upd.update_id))return text("duplicate");
@@ -115,7 +140,20 @@ export function createCatalogWorker({catalogFetch=fetchLivePagluCatalog,now=Date
     while(handled.size>MAX_UPDATES)handled.delete(handled.keys().next().value);
     const botEnv={TELEGRAM_BOT_TOKEN:e.CATALOG_TELEGRAM_BOT_TOKEN};
     if(q?.id)await answerCallbackQuery(botEnv,q.id).catch(()=>{});
-    const message=String(m?.text??"").trim();
+    if(adminCmd){
+      let body="پنل مدیریت نکسورا | فقط‌خواندنی\nخرید، برداشت، انتقال وجه و ثبت سفارش واقعی غیرفعال است.";
+      if(q||/^\/catalogstatus/i.test(message)){
+        const [products,r]=await Promise.all([items(e).catch(()=>null),rateForOperator(e)]);
+        const known=Array.isArray(products);
+        const summary=known?"پگلو: "+countFa(products.length)+" محصول قابل نمایش، "+countFa(products.filter(p=>Number.isSafeInteger(p.stock)&&p.stock>0).length)+" با موجودی مثبت؛ داده ممکن است تا دو دقیقه قدمت داشته باشد.":"پگلو: موجودی تازه تأیید نشد.";
+        const fx=r.status==="fresh"?"نوبیتکس: هر تتر "+formatToman(r.quote.irrPerUsdt)+" تومان (نرخ نمایشی؛ نه قیمت فاکتور).\nزمان داده: "+new Intl.DateTimeFormat("fa-IR",{timeZone:"Asia/Tehran",dateStyle:"short",timeStyle:"medium"}).format(Date.parse(r.quote.observedAt)):
+          r.status==="off"?"نوبیتکس: بررسی فقط‌خواندنی یا واحد ریال هنوز تنظیم نشده.":"نوبیتکس: نرخ تازه تأیید نشد؛ نرخ حدسی نمایش داده نمی‌شود.";
+        body+="\n\n"+summary+"\n"+fx;
+      }
+      try{await sendProtectedMessage(botEnv,who.id,body,statusMarkup());}
+      catch{handled.delete(upd.update_id);return text("operator reply unavailable",503);}
+      return text("ok");
+    }
     if(!p&&!/^\/(?:start|catalog)(?:@[\w]+)?(?:\s|$)/i.test(message)){
       await sendMessage(botEnv,who.id,"نکسورا | برای دیدن کاتالوگ /catalog را بزن. دریافت وجه و سفارش اینجا فعال نیست.",{reply_markup:{inline_keyboard:[[B("کاتالوگ","nxc:0")]]}}).catch(()=>{});
       return text("ok");
@@ -134,8 +172,8 @@ export function createCatalogWorker({catalogFetch=fetchLivePagluCatalog,now=Date
     const nav=[...(i>0?[B("‹ قبلی","nxc:"+(i-1))]:[]),...(i+1<pages?[B("بعدی ›","nxc:"+(i+1))]:[])];
     await sendMessage(botEnv,who.id,[
       "📦 کاتالوگ نکسورا","صفحهٔ "+countFa(i+1)+" از "+countFa(pages),
-      rows.join("\n\n")||"محصول قابل‌نمایش موجود نیست.","مشاهدهٔ محصول و موجودی؛ ثبت سفارش و دریافت وجه هنوز فعال نیست."
-    ].join("\n\n"),{link_preview_options:{is_disabled:true},reply_markup:{inline_keyboard:[...(nav.length?[nav]:[]),[B("↻ تازه‌سازی","nxc:"+i)]]}}).catch(()=>{});
+      rows.join("\n\n")||"محصول قابل‌نمایش موجود نیست.","موجودی ممکن است تا دو دقیقه پیش بررسی شده باشد. ثبت سفارش و دریافت وجه فعال نیست."
+    ].join("\n\n"),{link_preview_options:{is_disabled:true},reply_markup:{inline_keyboard:[...(nav.length?[nav]:[]),[B("نمایش دوباره","nxc:"+i)]]}}).catch(()=>{});
     return text("ok");
   }};
 }
