@@ -9,7 +9,7 @@ const env={APP_MODE:"catalog",LIVE_CATALOG_PUBLIC_APPROVAL:"YES",
   CATALOG_TELEGRAM_WEBHOOK_SECRET:"fixture-webhook-secret-example",CATALOG_TELEGRAM_USERNAME:"NexoraCatalogBot"};
 
 function testSetup(t,extras={}){
-  let now=N,items=0,me=0,fx=0,reply=[];
+  let now=N,items=0,me=0,fx=0,reply=[],drop=false;
   const e={...env,...extras};
   t.mock.method(globalThis,"fetch",async (u,o)=>{
     const x=new URL(u);
@@ -36,13 +36,13 @@ function testSetup(t,extras={}){
     const method=x.pathname.split("/").at(-1);
     assert.ok(["getMe","answerCallbackQuery","sendMessage"].includes(method));
     if(method==="getMe")me++;
-    if(method==="sendMessage")reply.push(JSON.parse(o.body));
+    if(method==="sendMessage"){if(drop){drop=false;return Response.json({ok:false},{status:503});} reply.push(JSON.parse(o.body));}
     return Response.json({ok:true,result:method==="getMe"?{username:e.fakeBot??env.CATALOG_TELEGRAM_USERNAME,is_bot:true}:{message_id:reply.length}});
   });
   const w=createCatalogWorker({now:()=>now});
   const webhook=(update,{override=e,auth=e.CATALOG_TELEGRAM_WEBHOOK_SECRET}={})=>w.fetch(new Request("https://catalog.invalid/telegram/webhook",{method:"POST",headers:{"X-Telegram-Bot-Api-Secret-Token":auth},body:JSON.stringify(update)}),override);
   const privateMsg=(id,text="/catalog",chat={id:1,type:"private"})=>({update_id:id,message:{text,chat,from:{id:1}}});
-  return {e,w,webhook,privateMsg,reply,fxCount:()=>fx,counts:()=>[me,items],advance:x=>{now+=x;}};
+  return {e,w,webhook,privateMsg,reply,dropNext:()=>{drop=true;},fxCount:()=>fx,counts:()=>[me,items],advance:x=>{now+=x;}};
 }
 test("dedicated catalog reads Paglu once, displays available/zero/unknown, and cannot order",async t=>{
   const f=testSetup(t);
@@ -52,7 +52,9 @@ test("dedicated catalog reads Paglu once, displays available/zero/unknown, and c
   assert.equal((await f.webhook(f.privateMsg(1))).status,200);
   assert.equal((await f.webhook(f.privateMsg(2,"/buy anything"))).status,200);
   const display=f.reply[0];
-  assert.match(display.text,/One Month/);assert.match(display.text,/موجود نیست/);assert.match(display.text,/موجودی گزارش نشده/);
+  assert.match(display.text,/ناموجود/);assert.match(display.text,/نامشخص/);
+  const names=display.reply_markup.inline_keyboard.flat().map(b=>b.text).join(" ");
+  assert.match(names,/🟢 One Month/);assert.match(names,/🔴 Sold out/);assert.match(names,/⚪ Unknown/);
   assert.doesNotMatch(JSON.stringify(f.reply),/untrusted.invalid|private-price|fixture-distinct|NEXORA-TEST|شماره کارت/);
   assert.ok(display.reply_markup.inline_keyboard.flat().every(b=>b.callback_data.startsWith("nxc:")));
   assert.deepEqual(f.counts(),[1,1]);
@@ -113,4 +115,31 @@ test("status checks stay read-only and fail closed for absent units and stale da
   await f.webhook(f.privateMsg(2,"/catalogstatus"),{override:{...f.e,CATALOG_NOBITEX_ORDERBOOK_UNIT:"IRR"}});
   assert.equal(f.fxCount(),1);assert.match(f.reply[1].text,/نرخ تازه تأیید نشد/);
   assert.doesNotMatch(f.reply[1].text,/۱۴۳٬۱۰۰/);
+});
+
+test("start has a persistent home keyboard and cards expose only current safe product details",async t=>{
+  const f=testSetup(t);
+  const tap=(id,data)=>f.webhook({update_id:id,callback_query:{id:"q-"+id,data,from:{id:1},message:{chat:{id:1,type:"private"}}}});
+  await f.webhook(f.privateMsg(1,"/start"));
+  assert.deepEqual(f.reply[0].reply_markup.keyboard.flat().map(x=>x.text),["🛍️ محصولات","ℹ️ راهنمای خرید","🏠 صفحه اصلی"]);
+  assert.equal(f.reply[0].reply_markup.is_persistent,true);
+  assert.deepEqual(f.counts(),[1,0]);
+  await f.webhook(f.privateMsg(2,"🛍️ محصولات"));
+  const button=f.reply[1].reply_markup.inline_keyboard[0][0];
+  assert.ok(new TextEncoder().encode(button.callback_data).length<=64);
+  await tap(3,button.callback_data);
+  assert.match(f.reply[2].text,/جزئیات محصول/);assert.match(f.reply[2].text,/One Month/);assert.match(f.reply[2].text,/موجود:/);
+  assert.doesNotMatch(JSON.stringify(f.reply),/untrusted.invalid|private-price|fixture-distinct|شماره کارت/);
+  await tap(4,"nxc:item:0000000000000000:0");
+  assert.match(f.reply[3].text,/فهرست محصولات تغییر کرده/);
+  await tap(5,"nxc:home");
+  assert.equal(f.reply[4].reply_markup.is_persistent,true);
+  await f.webhook(f.privateMsg(6,"ℹ️ راهنمای خرید"));
+  assert.match(f.reply[5].text,/رسید یا اطلاعات بانکی نفرست/);
+});
+test("transient catalog send failure allows the same Telegram update to retry",async t=>{
+  const f=testSetup(t);f.dropNext();
+  assert.equal((await f.webhook(f.privateMsg(1,"/start"))).status,503);
+  assert.equal((await f.webhook(f.privateMsg(1,"/start"))).status,200);
+  assert.equal(f.reply.length,1);
 });

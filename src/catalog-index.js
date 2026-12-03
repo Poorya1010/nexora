@@ -21,6 +21,16 @@ const MAX_UPDATES=1500;
 const json=(value,status=200)=>Response.json(value,{status,headers:{"Cache-Control":"no-store"}});
 const text=(value,status=200)=>new Response(value,{status,headers:{"Cache-Control":"no-store"}});
 const B=(text,callback_data)=>({text,callback_data});
+const HOME="🏠 صفحه اصلی",PRODUCTS="🛍️ محصولات",HELP="ℹ️ راهنمای خرید";
+const keyboard=(operator)=>({reply_markup:{keyboard:[[{text:PRODUCTS},{text:HELP}],[{text:HOME},...(operator?[{text:"⚙️ مدیریت"}]:[])]],resize_keyboard:true,is_persistent:true,input_field_placeholder:"یک گزینه را انتخاب کن"}});
+const buttons=(rows)=>({link_preview_options:{is_disabled:true},reply_markup:{inline_keyboard:rows}});
+const stockLine=(stock)=>stock===null?"⚪ موجودی گزارش نشده":stock===0?"🔴 ناموجود":"🟢 موجود: "+countFa(stock);
+const productLabel=(p)=>[p.stock===null?"⚪":p.stock===0?"🔴":"🟢",Array.from(p.name).slice(0,40).join("")+(Array.from(p.name).length>40?"…":"")].join(" ");
+async function selectionKey(products){
+  const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(products)));
+  return Array.from(new Uint8Array(b).slice(0,8),n=>n.toString(16).padStart(2,"0")).join("");
+}
+
 function constantMatch(expected,got){
   if(typeof expected!=="string"||typeof got!=="string"||expected.length!==got.length)return false;
   let d=0;for(let i=0;i<expected.length;i++)d|=expected.charCodeAt(i)^got.charCodeAt(i);
@@ -128,11 +138,15 @@ export function createCatalogWorker({catalogFetch=fetchLivePagluCatalog,now=Date
     if(m?.chat?.type!=="private"||!Number.isSafeInteger(who?.id)||who.id<1||m.chat.id!==who.id||who.is_bot)return text("ignored");
     const p=q?/^nxc:(0|[1-9]\d{0,2})$/.exec(q.data??""):null;
     const message=String(m?.text??"").trim();
+    const card=q?/^nxc:item:([a-f0-9]{16}):(0|[1-9]\d{0,3})$/.exec(q.data??""):null;
+    const homeRequest=q?.data==="nxc:home"||(!q&&(message===HOME||/^\/start(?:@[\w]+)?(?:\s|$)/i.test(message)));
+    const helpRequest=q?.data==="nxc:help"||(!q&&(message===HELP||/^\/help(?:@[\w]+)?$/i.test(message)));
+    const browseRequest=!!p||!!card||(!q&&(message===PRODUCTS||/^\/catalog(?:@[\w]+)?$/i.test(message)));
     const adminId=e.CATALOG_OPERATOR_TELEGRAM_ID;
     const operator=typeof adminId==="string"&&/^[1-9]\d{0,15}$/.test(adminId)&&String(who.id)===adminId;
-    const adminCmd=q?q.data===STATUS_CB:/^\/(?:admin|catalogstatus)(?:@[\w]+)?$/i.test(message);
+    const adminCmd=q?q.data===STATUS_CB:message==="⚙️ مدیریت"||/^\/(?:admin|catalogstatus)(?:@[\w]+)?$/i.test(message);
     if(adminCmd&&!operator)return text("ignored");
-    if(q&&!p&&!adminCmd)return text("ignored");
+    if(q&&!browseRequest&&!adminCmd&&!homeRequest&&!helpRequest)return text("ignored");
     if(!allow(who.id))return text("limited");
     if(!await checkIdentity(e,cfg.username))return text("identity unavailable",503);
     if(handled.has(upd.update_id))return text("duplicate");
@@ -154,27 +168,28 @@ export function createCatalogWorker({catalogFetch=fetchLivePagluCatalog,now=Date
       catch{handled.delete(upd.update_id);return text("operator reply unavailable",503);}
       return text("ok");
     }
-    if(!p&&!/^\/(?:start|catalog)(?:@[\w]+)?(?:\s|$)/i.test(message)){
-      await sendMessage(botEnv,who.id,"نکسورا | برای دیدن کاتالوگ /catalog را بزن. دریافت وجه و سفارش اینجا فعال نیست.",{reply_markup:{inline_keyboard:[[B("کاتالوگ","nxc:0")]]}}).catch(()=>{});
-      return text("ok");
-    }
+    const reply=async(body,extra)=>{
+      try{await sendMessage(botEnv,who.id,body,extra);return text("ok");}
+      catch{handled.delete(upd.update_id);return text("catalog reply unavailable",503);}
+    };
+    if(helpRequest)return reply("ℹ️ راهنمای نکسورا\n\n۱. «محصولات» را بزن.\n۲. روی نام محصول بزن تا وضعیت موجودی آن را ببینی.\n۳. برای برگشت از دکمهٔ «صفحه اصلی» استفاده کن.\n\nاین نسخه دریافت وجه و ثبت سفارش ندارد؛ برای این ربات رسید یا اطلاعات بانکی نفرست.",buttons([[B(PRODUCTS,"nxc:0"),B(HOME,"nxc:home")]]));
+    if(homeRequest||!browseRequest)return reply("✦ NEXORA | نکسورا\n\nاشتراک‌های دیجیتال و ابزارهای هوش مصنوعی\nبرای دیدن فهرست و موجودی، «محصولات» را بزن.\n\nکاتالوگ فقط برای مشاهده است؛ پرداخت فعال نیست.",keyboard(operator));
     let products;
     try{products=await items(e);}catch{}
-    if(!products){
-      await sendMessage(botEnv,who.id,"الان موجودی تازه از تأمین‌کننده قابل تأیید نیست. موجودی یا قیمت حدسی نمایش داده نمی‌شود.",{reply_markup:{inline_keyboard:[[B("تلاش دوباره","nxc:0")]]}}).catch(()=>{});
-      return text("ok");
+    if(!products)return reply("⚪ موجودی تازه از تأمین‌کننده تأیید نشد. کمی بعد دوباره امتحان کن.",buttons([[B("🔄 تلاش دوباره","nxc:0"),B(HOME,"nxc:home")]]));
+    const key=products.length?await selectionKey(products):"";
+    const size=6,pages=Math.max(1,Math.ceil(products.length/size));
+    if(card){
+      const j=Number(card[2]),item=products[j];
+      if(!item||card[1]!==key)return reply("فهرست محصولات تغییر کرده. دوباره از فهرست انتخاب کن.",buttons([[B(PRODUCTS,"nxc:0"),B(HOME,"nxc:home")]]));
+      return reply("✦ جزئیات محصول\n\n"+item.name+"\n"+stockLine(item.stock)+"\n\nموجودی ممکن است تا دو دقیقه پیش بررسی شده باشد. قیمت و خرید در این نسخه فعال نیست.",buttons([[B("‹ برگشت به فهرست","nxc:"+Math.floor(j/size)),B(HOME,"nxc:home")]]));
     }
-    const size=6,pages=Math.max(1,Math.ceil(products.length/size)),i=Math.min(p?Number(p[1]):0,pages-1);
-    const rows=products.slice(i*size,(i+1)*size).map(x=>{
-      const stock=x.stock;
-      return x.name+"\n"+(stock===null?"⚪ موجودی گزارش نشده":stock===0?"🔴 موجود نیست":"🟢 موجود: "+countFa(stock));
-    });
+    const i=Math.min(p?Number(p[1]):0,pages-1),start=i*size;
     const nav=[...(i>0?[B("‹ قبلی","nxc:"+(i-1))]:[]),...(i+1<pages?[B("بعدی ›","nxc:"+(i+1))]:[])];
-    await sendMessage(botEnv,who.id,[
-      "📦 کاتالوگ نکسورا","صفحهٔ "+countFa(i+1)+" از "+countFa(pages),
-      rows.join("\n\n")||"محصول قابل‌نمایش موجود نیست.","موجودی ممکن است تا دو دقیقه پیش بررسی شده باشد. ثبت سفارش و دریافت وجه فعال نیست."
-    ].join("\n\n"),{link_preview_options:{is_disabled:true},reply_markup:{inline_keyboard:[...(nav.length?[nav]:[]),[B("نمایش دوباره","nxc:"+i)]]}}).catch(()=>{});
-    return text("ok");
+    const tiles=products.slice(start,start+size).map((item,offset)=>[B(productLabel(item),"nxc:item:"+key+":"+(start+offset))]);
+    return reply(["🛍️ محصولات نکسورا","صفحهٔ "+countFa(i+1)+" از "+countFa(pages),
+      tiles.length?"روی نام محصول بزن تا جزئیات و موجودی‌اش را ببینی.\n🟢 موجود · 🔴 ناموجود · ⚪ نامشخص":"هیچ محصولی برای نمایش برنگشت."
+    ].join("\n\n"),buttons([...tiles,...(nav.length?[nav]:[]),[B("نمایش دوباره","nxc:"+i),B(HOME,"nxc:home")]]));
   }};
 }
 export default createCatalogWorker();
