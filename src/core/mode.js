@@ -3,9 +3,10 @@ export function resolveAppMode(env = {}) {
 }
 
 export function assertLiveModeApproved(env = {}) {
-  if (resolveAppMode(env) === "live" && env.LIVE_MODE_APPROVED !== "YES") {
-    throw new Error("LIVE_MODE_NOT_APPROVED");
-  }
+  // The legacy Worker must never be repurposed for live commerce or catalog traffic.
+  if (env.APP_MODE==="live") throw new Error("LIVE_MODE_NOT_APPROVED");
+  if (env.APP_MODE==="catalog") throw new Error("CATALOG_REQUIRES_DEDICATED_WORKER");
+  if (env.APP_MODE!==undefined&&env.APP_MODE!=="sandbox") throw new Error("MODE_NOT_SUPPORTED");
   return true;
 }
 

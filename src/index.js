@@ -70,8 +70,8 @@ export default {
   async fetch(request, env) {
     try {
       assertLiveModeApproved(env);
-    } catch {
-      return json({ ok: false, error: "LIVE_MODE_NOT_APPROVED" }, 503);
+    } catch(error) {
+      return json({ ok: false, error: error.message }, 503);
     }
 
     const url = new URL(request.url);

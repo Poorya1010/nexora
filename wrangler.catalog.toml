@@ -1,0 +1,10 @@
+name = "nexora-catalog"
+main = "src/catalog-index.js"
+compatibility_date = "2026-12-02"
+workers_dev = true
+keep_vars = true
+
+[vars]
+APP_MODE = "catalog"
+# Requires explicit runtime approval plus separate catalog credentials.
+# No D1, production payments, supplier ordering, or sandbox bindings.

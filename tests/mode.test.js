@@ -7,9 +7,10 @@ test("sandbox is the default mode", () => {
   assert.equal(resolveAppMode({ APP_MODE: "sandbox" }), "sandbox");
 });
 
-test("live mode is blocked unless explicit approval secret is present", () => {
+test("legacy commerce is blocked even with an approval flag; catalog needs its dedicated Worker", () => {
   assert.throws(() => assertLiveModeApproved({ APP_MODE: "live" }), /LIVE_MODE_NOT_APPROVED/);
-  assert.equal(assertLiveModeApproved({ APP_MODE: "live", LIVE_MODE_APPROVED: "YES" }), true);
+  assert.throws(() => assertLiveModeApproved({ APP_MODE: "live", LIVE_MODE_APPROVED: "YES" }), /LIVE_MODE_NOT_APPROVED/);
+  assert.throws(() => assertLiveModeApproved({ APP_MODE: "catalog" }), /CATALOG_REQUIRES_DEDICATED_WORKER/);
 });
 
 test("sandbox webhook requires the configured secret", () => {
