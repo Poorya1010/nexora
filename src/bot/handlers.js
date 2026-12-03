@@ -313,6 +313,10 @@ function productMessage(product, price) {
 }
 
 async function isChannelMember(env, userId) {
+  // Do not request channel or real membership data during the private fixture rehearsal.
+  if(env.APP_MODE==="sandbox"&&env.CATALOG_PREVIEW_SINGLE_OWNER==="YES"){
+    return /^[1-9]\d{0,15}$/.test(String(userId??""))&&String(userId)===env.ADMIN_TELEGRAM_ID&&String(userId)===env.TELEGRAM_PRIVATE_RECIPIENT;
+  }
   const member = await getChatMember(env, CHANNEL(env), userId);
   return ["creator", "administrator", "member"].includes(member.status) ||
     (member.status === "restricted" && member.is_member === true);

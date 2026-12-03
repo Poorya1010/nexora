@@ -1,6 +1,6 @@
 import {countFa} from "./brand.js";
 import {plainText} from "./catalog-view.js";
-import {sendMessage} from "../integrations/telegram.js";
+import {sendMessage,assertTelegramPrivateRecipient} from "../integrations/telegram.js";
 
 const ORDER=/^transfer_[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const FILE=/^[A-Za-z0-9_-]{1,2048}$/;
@@ -87,6 +87,7 @@ async function showFile(env,who,review) {
   const method=kind==="photo"?"sendPhoto":"sendDocument";
   // Redisplay through Telegram without downloading or logging the handle itself.
   try {
+    assertTelegramPrivateRecipient(env,method,who);
     const response=await fetch("https://api.telegram.org/bot"+env.TELEGRAM_BOT_TOKEN+"/"+method,{
       method:"POST",headers:{"content-type":"application/json"},signal:AbortSignal.timeout(6000),
       body:JSON.stringify({chat_id:who,[kind]:id,protect_content:true})
