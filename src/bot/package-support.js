@@ -18,6 +18,10 @@ const privateOwnChat = (chat, from) => chat?.type === "private" && Number.isSafe
 const isAdmin = (env, from) => String(from.id) === String(env.ADMIN_TELEGRAM_ID || "");
 const clean = value => String(value ?? "").replace(disposable, "").trim();
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const promptKey = user => "sandbox_customer_support_prompt:" + user;
+const promptTitle = "✍️ نوشتن پیام برای تیکت نکسورا";
+const promptTtl = 15 * 60 * 1000;
+const writeButton = id => [{ text: "✍️ نوشتن پیام", callback_data: "support:write:" + id }];
 const findOpen = (DB, user) => DB.prepare(
   "SELECT id, subject, status FROM tickets WHERE telegram_id=?1 AND environment='sandbox' AND status!='closed' ORDER BY updated_at DESC, id DESC LIMIT 1"
 ).bind(user).first();
@@ -28,12 +32,35 @@ const menuButtons = [
   [{ text: "🗨️ درخواست دیگر", callback_data: "support:open:general" }],
   [{ text: "🗂️ تاریخچهٔ تیکت‌ها", callback_data: "support:list:0" }]
 ];
-function send(env, chat, lines, rows) {
+function send(env, chat, lines, rows, extra = {}) {
   return sendMessage(env, chat.id, lines.join("\n"), {
     protect_content: true,
     link_preview_options: { is_disabled: true },
-    ...(rows?.length ? { reply_markup: { inline_keyboard: rows } } : {})
+    ...(rows?.length ? { reply_markup: { inline_keyboard: rows } } : {}),
+    ...extra
   });
+}
+
+async function promptForMessage(env, chat, user, ticketId) {
+  const ticket = await env.DB.prepare(
+    "SELECT id FROM tickets WHERE id=?1 AND telegram_id=?2 AND environment='sandbox' AND status!='closed'"
+  ).bind(ticketId,user).first();
+  if (!ticket) return send(env,chat,["تیکت باز پیدا نشد."],menuButtons);
+  const prompt = await send(env,chat,[
+    promptTitle,
+    "کد پیگیری: " + ticket.id,
+    "",
+    "برای ثبت یک متن، عکس یا فایل، فقط به همین پیام Reply کن.",
+    "پیام‌های عادی در تیکت ثبت نمی‌شن. این درخواست تا ۱۵ دقیقه معتبره؛ لغو: /cancelsupport",
+    "رمز، توکن یا اطلاعات کارت نفرست."
+  ],null,{reply_markup:{force_reply:true}});
+  if (!Number.isSafeInteger(prompt?.message_id) || prompt.message_id <= 0) {
+    return send(env,chat,["باز کردن پیام‌نگار تیکت ممکن نشد. دوباره «نوشتن پیام» رو بزن."],[writeButton(ticketId)]);
+  }
+  const raw = JSON.stringify({ticket:ticket.id,message:prompt.message_id,until:Date.now()+promptTtl});
+  await env.DB.prepare(
+    "INSERT INTO app_settings(setting_key,setting_value,updated_by,updated_at) VALUES(?1,?2,?3,?4) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_by=excluded.updated_by,updated_at=excluded.updated_at WHERE CAST(json_extract(app_settings.setting_value,'$.message') AS INTEGER) < ?5"
+  ).bind(promptKey(user),raw,user,new Date().toISOString(),prompt.message_id).run();
 }
 
 async function openTicket(env, chat, user, category) {
@@ -50,8 +77,9 @@ async function openTicket(env, chat, user, category) {
     "وضعیت: " + statuses[ticket.status],
     "کد پیگیری: " + ticket.id,
     "",
-    "متن، عکس یا فایل را همین‌جا بفرست. رمز، توکن یا اطلاعات کارت نفرست."
+    "برای افزودن متن، عکس یا فایل، اول «نوشتن پیام» رو بزن."
   ], [
+    writeButton(ticket.id),
     [{ text: "💬 پیام‌های تیکت", callback_data: "support:ticket:" + ticket.id }],
     ...menuButtons
   ]);
@@ -97,7 +125,7 @@ async function ticketDetails(env, chat, user, id, page) {
   const nav = [];
   if (page > 0) nav.push({ text: "‹ پیام‌های جدیدتر", callback_data: "support:ticket:" + id + ":" + (page - 1) });
   if (results.length > 5 && page < 999) nav.push({ text: "پیام‌های قدیمی‌تر ›", callback_data: "support:ticket:" + id + ":" + (page + 1) });
-  return send(env, chat, lines, [...(nav.length ? [nav] : []), menuButtons.at(-1)]);
+  return send(env, chat, lines, [...(nav.length ? [nav] : []), ...(ticket.status !== "closed" ? [writeButton(id)] : []), menuButtons.at(-1)]);
 }
 
 async function listAttachments(env, chat, ticketId) {
@@ -137,7 +165,7 @@ export async function packageSupportMessage(env, message) {
   const adminFiles = /^\/supportfiles(?:\s+(.*))?$/iu.exec(text);
   const group = text === "🎫 پشتیبانی";
   const category = group ? "general" : text === "/paysupport" ? "payment" : text === "/deliverysupport" ? "delivery" : null;
-  if (!category && !adminFiles && text !== "/supporthistory" && text !== "/support") return false;
+  if (!category && !adminFiles && text !== "/supporthistory" && text !== "/support" && text !== "/cancelsupport") return false;
   if (!privateOwnChat(chat, from)) {
     if (!adminFiles && chat?.id != null) await send(env, chat, ["برای پشتیبانی به گفت‌وگوی خصوصی ربات برو."]);
     return true;
@@ -148,6 +176,9 @@ export async function packageSupportMessage(env, message) {
       if (uuid.test(adminFiles[1] || "")) await listAttachments(env, chat, adminFiles[1]);
       else await send(env, chat, ["فرمت: /supportfiles شناسه-تیکت"]);
     }
+  } else if (text === "/cancelsupport") {
+    const result = await env.DB.prepare("DELETE FROM app_settings WHERE setting_key=?1").bind(promptKey(user)).run();
+    await send(env,chat,[result.meta?.changes ? "نوشتن پیام لغو شد؛ چیزی در تیکت ثبت نشد." : "درخواست فعالی برای لغو نیست."],menuButtons);
   } else if (text === "/supporthistory") await listTickets(env, chat, user, 0);
   else if (category) await openTicket(env, chat, user, category);
   else await send(env, chat, ["🎫 پشتیبانی نکسورا", "موضوع درخواست را انتخاب کن."], menuButtons);
@@ -168,6 +199,8 @@ export async function packageSupportCallback(env, query) {
     await listTickets(env, chat, user, page(value));
   } else if (action === "ticket" && uuid.test(value) && page(pageValue) !== null) {
     await ticketDetails(env, chat, user, value, page(pageValue));
+  } else if (action === "write" && uuid.test(value) && pageValue === undefined) {
+    await promptForMessage(env,chat,user,value);
   } else if (action === "file" && isAdmin(env, query.from) && uuid.test(value) && pageValue === undefined) {
     await sendAttachment(env, chat, value);
   }
@@ -178,27 +211,46 @@ export async function packageSupportFallback(env, message) {
   if (resolveAppMode(env) !== "sandbox" || !privateOwnChat(message.chat, message.from)) return false;
   const user = String(message.from.id);
   const raw = clean(message.text ?? message.caption);
-  // Known shop menus are routed earlier. Unknown slash commands are never ticket content.
-  if (raw.startsWith("/") || message.forward_origin || message.forward_date || message.via_bot) return false;
+  // Ordinary chat traffic, arbitrary replies, and slash commands never join a ticket.
+  const replyTo = message.reply_to_message;
+  if (!replyTo?.from?.is_bot || !Number.isSafeInteger(replyTo.message_id) ||
+      !String(replyTo.text || "").startsWith(promptTitle + "\n") || raw.startsWith("/")) return false;
+  const key = promptKey(user);
+  const row = await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key=?1").bind(key).first();
+  let state;
+  try { state = JSON.parse(row?.setting_value); } catch {}
+  if (!state || state.message!==replyTo.message_id || !uuid.test(state.ticket) ||
+      !Number.isSafeInteger(state.until) || state.until<=Date.now()) {
+    await send(env,message.chat,["این درخواست پیام معتبر نیست یا قبلاً استفاده شده. دوباره از داخل تیکت «نوشتن پیام» رو بزن."],menuButtons);
+    return true;
+  }
   const photo = Array.isArray(message.photo) ? message.photo.at(-1)?.file_id : null;
   const document = message.document?.file_id;
   const handle = photo || document;
   const attachment = /^[A-Za-z0-9_-]{1,2048}$/.test(handle || "") ? (photo ? "photo:" : "document:") + handle : null;
-  if (!raw && !attachment) return false;
-  const ticket = await findOpen(env.DB, user);
-  if (!ticket) return false;
+  if ((!raw && !attachment) || message.forward_origin || message.forward_date || message.via_bot) {
+    await send(env,message.chat,["فقط متن، عکس یا فایل مستقیم رو در پاسخ به همان پیام بفرست."]);
+    return true;
+  }
+  const messageId = crypto.randomUUID();
   const now = new Date().toISOString();
   const result = await env.DB.batch([
     env.DB.prepare(
-      "INSERT INTO ticket_messages(id,ticket_id,sender_telegram_id,message_text,telegram_file_id) SELECT ?1,id,?2,?3,?4 FROM tickets WHERE id=?5 AND telegram_id=?2 AND environment='sandbox' AND status!='closed'"
-    ).bind(crypto.randomUUID(), user, raw.slice(0, 3500) || null, attachment, ticket.id),
+      "INSERT INTO ticket_messages(id,ticket_id,sender_telegram_id,message_text,telegram_file_id) SELECT ?1,id,?2,?3,?4 FROM tickets WHERE id=?5 AND telegram_id=?2 AND environment='sandbox' AND status!='closed' AND EXISTS (SELECT 1 FROM app_settings WHERE setting_key=?6 AND setting_value=?7)"
+    ).bind(messageId, user, raw.slice(0, 3500) || null, attachment, state.ticket, key, row.setting_value),
     env.DB.prepare(
-      "UPDATE tickets SET status='waiting_admin', updated_at=?1 WHERE id=?2 AND telegram_id=?3 AND environment='sandbox' AND status!='closed'"
-    ).bind(now, ticket.id, user)
+      "UPDATE tickets SET status='waiting_admin', updated_at=?1 WHERE id=?2 AND telegram_id=?3 AND environment='sandbox' AND status!='closed' AND EXISTS (SELECT 1 FROM ticket_messages WHERE id=?4 AND ticket_id=?2)"
+    ).bind(now, state.ticket, user, messageId),
+    env.DB.prepare("DELETE FROM app_settings WHERE setting_key=?1 AND setting_value=?2 AND EXISTS (SELECT 1 FROM ticket_messages WHERE id=?3)")
+      .bind(key,row.setting_value,messageId)
   ]);
-  if (!result[0]?.meta?.changes) return false;
+  if (!result[0]?.meta?.changes) {
+    await send(env,message.chat,["این درخواست پیام دیگر معتبر نیست یا تیکت بسته شده است."],menuButtons);
+    return true;
+  }
   await send(env, message.chat, ["✅ پیام به تیکت پشتیبانی اضافه شد."], [
-    [{ text: "مشاهدهٔ وضعیت تیکت", callback_data: "support:ticket:" + ticket.id }]
+    writeButton(state.ticket),
+    [{ text: "مشاهدهٔ وضعیت تیکت", callback_data: "support:ticket:" + state.ticket }]
   ]);
   return true;
 }

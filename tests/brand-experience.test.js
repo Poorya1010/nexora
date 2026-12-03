@@ -104,7 +104,7 @@ test("managed catalog never treats stale or unknown stock as available or expose
   assert.match(priceView({ manual_price_text: "۹۰۰", manual_currency: "تومان" }, "live", 2000).label, /۹۰۰ تومان/);
 });
 
-test("private catalog widget uses neutral renderable HTML, native navigation and safe fallback", async t => {
+test("old visual buttons open a shareable native photo with safe text fallback", async t => {
   const DB = testDB(t);
   const sent = [];
   let reject = false;
@@ -112,27 +112,34 @@ test("private catalog widget uses neutral renderable HTML, native navigation and
     const endpoint = new URL(url);
     assert.equal(endpoint.hostname, "api.telegram.org");
     const method = endpoint.pathname.split("/").at(-1);
-    sent.push({ method, payload: JSON.parse(opts.body) });
-    return method === "sendWidget" && reject
-      ? Response.json({ ok: false, description: "method unavailable" }, { status: 400 })
+    const payload = opts.body instanceof FormData ? Object.fromEntries(opts.body) : JSON.parse(opts.body);
+    sent.push({ method, payload });
+    return method === "sendPhoto" && reject
+      ? Response.json({ ok: false, description: "photo unavailable" }, { status: 400 })
       : Response.json({ ok: true, result: {} });
   });
-  const env = { DB, APP_MODE: "sandbox", TELEGRAM_BOT_TOKEN: "mock" };
-  const button = type => handleUpdate(env, { callback_query: { from: { id: 1 }, message: { chat: { id: 1, type } }, id: "c", data: "catalog:visual:0" } });
+  const env = { DB, APP_MODE: "sandbox", TELEGRAM_BOT_TOKEN: "mock", ASSETS:{ fetch: async () => new Response(new Blob(["logo"],{type:"image/png"})) } };
+  const button = (type,data="catalog:visual:0") => handleUpdate(env, { callback_query: { from: { id: 1 }, message: { chat: { id: 1, type } }, id: "c", data } });
   await button("private");
   const payload = sent.at(-1).payload;
-  assert.equal(sent.at(-1).method, "sendWidget");
-  assert.match(payload.html, /<svg/);
-  assert.match(payload.html, /موجود نیست/);
-  assert.equal(payload.allow_queries, false);
-  assert.ok(payload.reply_markup.inline_keyboard.at(-1)[0].callback_data === "catalog:0");
-  assert.ok(deflateSync(payload.html, { level: 9 }).length <= 4096);
+  assert.equal(sent.at(-1).method, "sendPhoto");
+  assert.match(payload.caption, /کاتالوگ قابل فوروارد/);
+  assert.match(payload.caption, /موجود نیست/);
+  assert.notEqual(payload.protect_content,"true");
+  assert.ok(JSON.parse(payload.reply_markup).inline_keyboard.at(-1)[0].callback_data === "catalog:0");
+  assert.ok(payload.caption.length <= 1024);
+  const product = JSON.parse(payload.reply_markup).inline_keyboard.find(r=>r[0].callback_data.startsWith("product:"))[0];
+  await button("private", product.callback_data);
+  assert.equal(sent.at(-1).method, "sendMessage");
+  assert.notEqual(sent.at(-1).payload.protect_content,true);
   reject = true;
   await button("private");
   assert.equal(sent.at(-1).method, "sendMessage");
+  assert.notEqual(sent.at(-1).payload.protect_content,true);
   await button("supergroup");
   assert.equal(sent.at(-1).method, "sendMessage");
   assert.ok(!sent.at(-1).payload.reply_markup.inline_keyboard.flat().some(b => b.callback_data.startsWith("catalog:visual")));
+  assert.ok(!sent.some(s=>s.method==="sendWidget"));
 });
 
 test("visual catalog safely escapes product data and fits the Telegram compression limit", () => {
