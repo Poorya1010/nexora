@@ -1,3 +1,6 @@
+import { fullSandbox } from "./bot/package-admin.js";
+import { syncSandboxCatalogSnapshot } from "./core/package-pricing.js";
+import { pruneSandboxActionLimits } from "./core/package-operations.js";
 import { assertLiveModeApproved, isWebhookAuthorized, resolveAppMode } from "./core/mode.js";
 import { handleUpdate } from "./bot/handlers.js";
 
@@ -84,13 +87,20 @@ export default {
         paglu_api_key_configured: hasRuntimeSecret(env.PAGLU_API_KEY),
         webhook_secret_configured: isWebhookAuthorized(env, env.TELEGRAM_WEBHOOK_SECRET)
       };
+      if (fullSandbox(env)) {
+        try {
+          const schema = await env.DB.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE type='table' AND name IN ('sandbox_notice_events','sandbox_action_limits')").first();
+          checks.sandbox_package_schema_ready = Number(schema?.n) === 2;
+        } catch { checks.sandbox_package_schema_ready = false; }
+      }
       const ready = checks.database_binding && checks.database_reachable &&
         checks.core_schema_ready && checks.catalog_schema_ready && checks.telegram_bot_token_configured &&
-        checks.webhook_secret_configured;
+        checks.webhook_secret_configured && checks.sandbox_package_schema_ready !== false;
       const missing = Object.entries(checks)
         .filter(([key, value]) => ["database_binding", "database_reachable", "core_schema_ready", "catalog_schema_ready", "telegram_bot_token_configured"].includes(key) && value !== true)
         .map(([key]) => key);
       if (!checks.webhook_secret_configured) missing.push("webhook_secret_configured");
+      if (checks.sandbox_package_schema_ready === false) missing.push("sandbox_package_schema_ready");
 
       return json({
         ok: true,
@@ -146,7 +156,7 @@ export default {
 
       return new Response("ok", { status: 200 });
     } catch (error) {
-      const code = String(error?.message || "UPDATE_FAILED").slice(0, 120);
+      const code = "UPDATE_PROCESSING_FAILED";
       await env.DB.prepare(
         "UPDATE webhook_updates SET status = 'failed', last_error_code = ?1 WHERE update_id = ?2"
       ).bind(code, update.update_id).run().catch(() => {});
@@ -157,11 +167,9 @@ export default {
   },
 
   async scheduled(controller, env) {
-    // Scheduled catalog/rate synchronization will be added after provider
-    // credentials and the official exchange-rate endpoint are verified.
-    console.log("nexora_cron_placeholder", {
-      mode: resolveAppMode(env),
-      scheduled_time: controller?.scheduledTime || null
-    });
+    if (!fullSandbox(env) || !env.DB) return;
+    const now = Number.isSafeInteger(controller?.scheduledTime) ? controller.scheduledTime : Date.now();
+    await syncSandboxCatalogSnapshot(env,{now});
+    await pruneSandboxActionLimits(env,{now});
   }
 };

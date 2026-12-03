@@ -137,3 +137,15 @@ export function getChatMember(env, chatId, userId) {
 export function getMe(env) {
   return callTelegram(env, "getMe", {});
 }
+
+export async function sendReportDocument(env, chatId, csv) {
+  if (!env.TELEGRAM_BOT_TOKEN) throw new Error("TELEGRAM_BOT_TOKEN_MISSING");
+  const form = new FormData();
+  form.set("chat_id", String(chatId));
+  form.set("document", new Blob([csv], { type: "text/csv" }), "nexora-sandbox-summary.csv");
+  form.set("caption", "نکسورا | گزارش آماری آزمایشی، بدون اطلاعات مشتری");
+  const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendDocument`, { method: "POST", body: form });
+  const result = await response.json().catch(() => null);
+  if (!response.ok || !result?.ok) throw new Error("TELEGRAM_REPORT_FAILED");
+  return result.result;
+}
