@@ -13,7 +13,7 @@ function fixture(t) {
   const DB={prepare(query){const stmt=sql.prepare(query);return {bind(...args){
     const values=Object.fromEntries(args.map((a,i)=>[String(i+1),a]));
     return {run:async()=>({meta:stmt.run(values)}),first:async()=>stmt.get(values)??null,all:async()=>({results:stmt.all(values)})};
-  }};}};
+  }};},async batch(items){return Promise.all(items.map(item=>item.run()));}};
   const env={DB,APP_MODE:"sandbox",SANDBOX_TRANSFER_CHECKOUT:"YES",ADMIN_TELEGRAM_ID:"2",TELEGRAM_BOT_TOKEN:"mock"};
   const seen=[];
   let approved=0;
@@ -72,7 +72,11 @@ test("isolated receipt: only exact private buyer prompt, expires, rejects forged
   const latePrompt=f.seen.at(-1);
   f.sql.prepare("UPDATE sandbox_transfer_orders SET expires_at='2001-01-01T00:00:00Z' WHERE id=?").run(late);
   await f.msg(1,"TEST",latePrompt);
-  assert.equal(f.review(late).status,"awaiting");
+  assert.equal(f.review(late).status,"received");
+  assert.equal(f.review(late).exception_kind,"late_receipt");
+  assert.equal(f.sql.prepare("SELECT status FROM sandbox_transfer_orders WHERE id=?").get(late).status,"needs_attention");
+  await f.click("review",2,late);
+  assert.ok(!f.seen.at(-1).reply_markup.inline_keyboard.flat().some(x=>x.callback_data==="trx:approve:"+late));
   f.env.APP_MODE="live";
   const count=f.seen.length;
   assert.equal(await f.click("queue",2,"0"),true);
@@ -127,12 +131,66 @@ test("review permission, explicit rejection reason, private buyer follow-up, and
   await f.msg(1,"TEST");
   assert.equal(f.review(id).status,"received");
   await f.click("approve",2,id);
+  const match=f.seen.at(-1);
+  assert.equal(match.reply_markup.force_reply,true);
+  await f.msg(2,"BANK-461 | 100",match);
+  assert.equal(f.review(id).status,"received");
+  await f.msg(2,"demo-bank-001 | ۱۰۰",match);
   const confirm=f.action();
   await f.click("ok",3,confirm);
   assert.equal(f.review(id).status,"received");
   await Promise.all([f.click("ok",2,confirm),f.click("ok",2,confirm)]);
   assert.equal(f.review(id).status,"approved");
+  assert.equal(f.review(id).synthetic_bank_ref,"DEMO-BANK-001");
+  assert.equal(f.review(id).confirmed_toman,100);
   assert.equal(f.approved(),1);
   assert.equal(f.sql.prepare("SELECT status FROM sandbox_transfer_orders WHERE id=?").get(id).status,"awaiting_receipt");
   assert.ok(f.seen.every(m=>m.chat_id>0));
+});
+
+test("mismatched and duplicate references become manual exceptions, and retained proof is time-bounded",async t=>{
+  const f=fixture(t);
+  async function submit() {
+    const id=f.order();
+    await f.click("upload",1,id);
+    await f.msg(1,"TEST");
+    return id;
+  }
+  async function reconcile(id,input) {
+    await f.click("approve",2,id);
+    assert.equal(f.seen.at(-1).reply_markup.force_reply,true);
+    await f.msg(2,input);
+    await f.click("ok",2,f.action());
+  }
+  const good=await submit();
+  await reconcile(good,"DEMO-TEST-01 | 100");
+  assert.equal(f.approved(),1);
+  const duplicate=await submit();
+  await reconcile(duplicate,"demo-test-01 | 100");
+  const mismatch=await submit();
+  await reconcile(mismatch,"DEMO-TEST-02 | 99");
+  assert.equal(f.review(duplicate).exception_kind,"duplicate_ref");
+  assert.equal(f.review(mismatch).exception_kind,"amount_mismatch");
+  assert.equal(f.review(duplicate).synthetic_bank_ref,null);
+  assert.equal(f.review(mismatch).confirmed_toman,99);
+  assert.equal(f.approved(),1);
+  for (const id of [duplicate,mismatch]) {
+    assert.equal(f.sql.prepare("SELECT status FROM sandbox_transfer_orders WHERE id=?").get(id).status,"needs_attention");
+    await f.click("review",2,id);
+    const items=f.seen.at(-1).reply_markup.inline_keyboard.flat();
+    assert.ok(items.some(x=>x.callback_data==="trx:reject:"+id));
+    assert.ok(!items.some(x=>x.callback_data==="trx:approve:"+id));
+    await f.click("status",1,id);
+    assert.match(f.seen.at(-1).text,/بررسی دستی/);
+    assert.doesNotMatch(f.seen.at(-1).text,/DEMO-TEST/);
+  }
+  const aged=f.order();
+  await f.click("upload",1,aged);
+  await f.msg(1,null,f.seen.at(-1),{photo:[{file_id:"dummy"}]});
+  f.sql.prepare("UPDATE sandbox_transfer_reviews SET submitted_at='2001-01-01T00:00:00.001Z' WHERE order_id=?").run(aged);
+  await f.click("review",2,aged);
+  assert.ok(!f.seen.at(-1).reply_markup.inline_keyboard.flat().some(x=>x.callback_data==="trx:file:"+aged||x.callback_data==="trx:approve:"+aged));
+  await f.click("file",2,aged);
+  assert.equal(f.seen.at(-1).method,"sendMessage");
+  assert.match(f.seen.at(-1).text,/مهلت نگهداری/);
 });

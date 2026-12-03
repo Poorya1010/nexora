@@ -1,3 +1,4 @@
+import { pruneSandboxTransferData } from "./core/transfer-retention.js";
 import { phase7Sandbox } from "./bot/phase7-stockout.js";
 import { fullSandbox } from "./bot/package-admin.js";
 import { syncSandboxCatalogSnapshot } from "./core/package-pricing.js";
@@ -104,8 +105,12 @@ export default {
       }
       if (mode==="sandbox" && fullSandbox(env) && env.SANDBOX_TRANSFER_CHECKOUT==="YES") {
         try {
-          const schema=await env.DB.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE type='table' AND name IN ('sandbox_transfer_registration','sandbox_transfer_orders','sandbox_transfer_reviews')").first();
-          checks.sandbox_transfer_schema_ready=Number(schema?.n)===3;
+          const schema=await env.DB.prepare(`SELECT
+            (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('sandbox_transfer_registration','sandbox_transfer_orders','sandbox_transfer_reviews')) tables,
+            (SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='sandbox_transfer_review_unique_fixture_ref') unique_refs,
+            (SELECT COUNT(*) FROM pragma_table_info('sandbox_transfer_reviews') WHERE name IN ('synthetic_bank_ref','confirmed_toman','exception_kind')) columns
+          `).first();
+          checks.sandbox_transfer_schema_ready=Number(schema?.tables)===3&&Number(schema?.unique_refs)===1&&Number(schema?.columns)===3;
         } catch { checks.sandbox_transfer_schema_ready=false; }
       }
       const ready = checks.database_binding && checks.database_reachable &&
@@ -188,10 +193,6 @@ export default {
     const now = Number.isSafeInteger(controller?.scheduledTime) ? controller.scheduledTime : Date.now();
     await syncSandboxCatalogSnapshot(env,{now});
     await pruneSandboxActionLimits(env,{now});
-    if (env.SANDBOX_TRANSFER_CHECKOUT==="YES") {
-      await env.DB.prepare("DELETE FROM sandbox_transfer_registration WHERE expires_at<=?1").bind(now).run().catch(()=>{});
-      await env.DB.prepare("UPDATE sandbox_transfer_reviews SET file_id=NULL WHERE file_id IS NOT NULL AND COALESCE(reviewed_at,submitted_at) < ?1")
-        .bind(new Date(now-7*24*60*60_000).toISOString()).run().catch(()=>{});
-    }
+    await pruneSandboxTransferData(env,{now}).catch(()=>{console.warn("nexora_transfer_retention_unavailable");});
   }
 };
