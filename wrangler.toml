@@ -2,9 +2,12 @@ name = "nexora"
 main = "src/index.js"
 compatibility_date = "2026-12-02"
 workers_dev = true
+# Preserve approved runtime-only switches and sandbox settings across code releases.
+keep_vars = true
 
 [vars]
 APP_MODE = "sandbox"
+SANDBOX_FULL_PACKAGE = "YES"
 TELEGRAM_CHANNEL_ID = "@EXORA6"
 PAGLU_API_BASE = "https://lootpaglu.in"
 

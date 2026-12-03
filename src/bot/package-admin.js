@@ -1,3 +1,4 @@
+import { phase7Sandbox } from "./phase7-stockout.js";
 import { sendMessage, sendReportDocument } from "../integrations/telegram.js";
 import { marginBpsToPercent } from "../core/pricing.js";
 import { countFa } from "./brand.js";
@@ -61,6 +62,10 @@ export async function showPackageAdmin(env, chatId, who, section, deps) {
       [cell("⚙️ تنظیمات","pkgadm:settings"),cell("📒 ثبت عملیات","pkgadm:audit")],
       [cell("📣 پیش‌نمایش اعلان‌ها","pkgadm:notices"),cell("📊 گزارش CSV","pkgadm:csv")]
     ] : [[cell("📊 گزارش آزمایشی CSV","pkgadm:csv")]];
+    if(isOwner&&phase7Sandbox(env)) rows.push(
+      [cell("🛠 فرم‌های مدیریت","p7f:home"),cell("🎟 کوپن‌ها","cp:admin")],
+      [cell("💰 برداشت‌های آزمایشی","w:admin"),cell("📣 اعلان‌های گروه","pkgadm:announcements")]
+    );
     await sendMessage(env,chatId, `✦ نکسورا | مدیریت آزمایشی\n\n🧾 سفارش: ${countFa(s.orders)} | در انتظار: ${countFa(s.pending)}\n🎫 تیکت باز: ${countFa(s.tickets)}\n⭐ پرداخت تأییدشده: ${countFa(s.paid_xtr)} | برگشتی: ${countFa(s.refunded_xtr)}\n📦 محصول دستی: ${countFa(s.products)}\nسود تخمینی نمونه: ${countFa(s.sale_irr-s.cost_irr)} ریال آزمایشی\n\nهیچ مبلغی واقعی نیست.`,{reply_markup:{inline_keyboard:rows}});
     return true;
   }

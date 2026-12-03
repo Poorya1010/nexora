@@ -53,6 +53,8 @@ async function previewProduct(env, chat, rowKey, page) {
        FROM products WHERE rowid = ?1 AND environment = 'sandbox'`
   ).bind(rowKey).first();
   const rows = [[["‹ بازگشت به محصولات", `pkgadm:qproducts:${page}`]], [backHome]];
+  if(item&&env.SANDBOX_PHASE7==="YES") rows.unshift([["✏️ ویرایش محصول", "p7f:edit:"+rowKey]]);
+
   if (!item) return send(env, chat, "این محصول در کاتالوگ آزمایشی پیدا نشد.", rows);
   const clipped = (key, length) => plainText(item[key], length);
   const stock = item.source !== "manual" ? "وابسته به دادهٔ تأمین‌کننده" :
