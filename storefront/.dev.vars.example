@@ -1,0 +1,4 @@
+# Copy to .dev.vars only for local testing.
+PREVIEW_ENABLED=NO
+# Set a random URL-safe string of at least 32 characters. Never reuse a real password.
+PREVIEW_ADMIN_TOKEN=

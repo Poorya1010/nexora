@@ -1,0 +1,18 @@
+name = "nexora-storefront-preview"
+main = "src/index.js"
+compatibility_date = "2026-12-02"
+workers_dev = true
+preview_urls = false
+keep_vars = true
+
+[vars]
+APP_MODE = "storefront_demo"
+# PREVIEW_ENABLED is absent by default; only runtime YES can enable the demo.
+
+[[durable_objects.bindings]]
+name = "STORE"
+class_name = "NexoraPreviewStore"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["NexoraPreviewStore"]

@@ -1,0 +1,1 @@
+{"name":"nexora-storefront","type":"module","private":true,"scripts":{"test":"node --test","dev":"wrangler dev --config wrangler.toml","check":"wrangler deploy --dry-run --config wrangler.toml"},"devDependencies":{"wrangler":"4.170.0"}}
