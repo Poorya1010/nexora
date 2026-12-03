@@ -10,6 +10,14 @@ import { BRAND, CATALOG_PAGE_SIZE, countFa, previewDeliveryNotice, sandboxReceip
 
 import { catalogOrder, plainText, priceView, stockInfo, visualCatalog } from "./catalog-view.js";
 
+import { fullSandbox, packageAdminCommand, showPackageAdmin } from "./package-admin.js";
+import { catalogToolsRow, handlePackageCatalogCallback, handlePackageCatalogSearch } from "./package-catalog.js";
+import { createSandboxStarsOrder, handleSandboxStarsCallback, renderSandboxStarsOrder, refundSandboxStarsOrder, sandboxStarsReceiptCallback } from "./package-payments.js";
+import { recordSandboxReferral, maybeAwardSandboxReferral, maybeReverseSandboxReferral, showSandboxReferral, showSandboxWallet } from "./package-referrals.js";
+import { packageSupportMessage, packageSupportCallback, packageSupportFallback } from "./package-support.js";
+import { syncSandboxCatalogSnapshot, readSandboxCatalogSnapshot, makeSandboxStarQuote } from "../core/package-pricing.js";
+import { consumeSandboxAction, sandboxMaintenanceEnabled, stageSandboxNotice, sandboxNoticePreview } from "../core/package-operations.js";
+
 const CHANNEL = (env) => env.TELEGRAM_CHANNEL_ID || "@EXORA6";
 const sandboxOrderId = (id) => /^sandbox_[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id);
 const privateShopOnly = "برای خرید یا دیدن سفارش‌ها، گفت‌وگوی خصوصی ربات را باز کن.";
@@ -153,11 +161,39 @@ async function getManualProducts(env) {
   return (rows.results || []).map(productRowToObject);
 }
 
-async function listProducts(env) {
+async function quoteContext(env) {
+  const snapshot = await readSandboxCatalogSnapshot(env) || await syncSandboxCatalogSnapshot(env);
+  const marginBps = Number(await getSetting(env.DB, "margin_bps", "2000"));
+  return { snapshot, marginBps };
+}
+function filteredDemo(product, snapshot) {
+  const fresh = Number.isSafeInteger(snapshot?.syncedAt) && snapshot.syncedAt <= Date.now() &&
+    Date.now() - snapshot.syncedAt <= 30 * 60_000;
+  const stock = snapshot?.products?.[product.service_id]?.availableStock;
+  return { ...product, source: "paglu", available_stock: fresh ? stock : null, stock_fresh: fresh,
+    ...(product.service_id === "DEMO_MUSIC_1M" ? { featured: true, featured_text: "نمونهٔ پیشنهادی برای خرید آزمایشی" } : {}) };
+}
+async function packageCatalogDeps(env) {
+  const ctx = await quoteContext(env);
+  return { listProducts: () => listProducts(env, ctx.snapshot), priceFor: product => makeSandboxStarQuote({ product, ...ctx }) };
+}
+function offerLabel(quote) {
+  if (!quote) return null;
+  const num = countFa(quote.amountXtr);
+  return { label: num + " Stars آزمایشی", short: num + " ⭐ تست" };
+}
+function packageMarkup(markup, enabled) {
+  if (!enabled) return markup;
+  return { ...markup, inline_keyboard: [...markup.inline_keyboard,catalogToolsRow()] };
+}
+
+async function listProducts(env, packageSnapshot) {
   const mode = resolveAppMode(env);
   if (mode === "sandbox") {
     const manual = await getManualProducts(env);
-    const demo = SANDBOX_PRODUCTS.map((product) => ({ ...product, source: "paglu", stock_fresh: true }));
+    const snapshot = fullSandbox(env) ? packageSnapshot ?? (await quoteContext(env)).snapshot : null;
+    const demo = SANDBOX_PRODUCTS.map(product => fullSandbox(env)
+      ? filteredDemo(product,snapshot) : ({ ...product, source: "paglu", stock_fresh: true }));
     return [...demo, ...manual].sort((a, b) => Number(Boolean(b.featured)) - Number(Boolean(a.featured)) || (a.sort_order || 100) - (b.sort_order || 100));
   }
 
@@ -186,7 +222,7 @@ async function listProducts(env) {
 async function findProduct(env, serviceId) {
   if (resolveAppMode(env) === "sandbox") {
     const demo = SANDBOX_PRODUCTS.find((item) => item.service_id === serviceId);
-    if (demo) return { ...demo, source: "paglu", stock_fresh: true };
+    if (demo) return fullSandbox(env) ? filteredDemo(demo,(await quoteContext(env)).snapshot) : { ...demo, source: "paglu", stock_fresh: true };
   }
   const row = await env.DB.prepare(
     "SELECT * FROM products WHERE service_id = ?1 AND visible = 1 AND environment = ?2"
@@ -237,7 +273,8 @@ async function showWelcome(env, chatId) {
 
 async function showProducts(env, chatId, requestedPage = 0, { allowVisual = false, visual = false } = {}) {
   try {
-    const products = catalogOrder(await listProducts(env));
+    const ctx = fullSandbox(env) ? await quoteContext(env) : null;
+    const products = catalogOrder(await listProducts(env,ctx?.snapshot));
     if (!products.length) {
       return await sendMessage(env, chatId, "فعلاً محصولی برای نمایش دریافت نشد.", { reply_markup: mainMenuMarkup });
     }
@@ -247,13 +284,13 @@ async function showProducts(env, chatId, requestedPage = 0, { allowVisual = fals
     const page = Math.max(0, Math.min(requestedPage, pageCount - 1));
     const offset = page * CATALOG_PAGE_SIZE;
     const visible = products.slice(offset, offset + CATALOG_PAGE_SIZE)
-      .map(product => ({ ...product, price: priceView(product, mode, margin) }));
+      .map(product => ({ ...product, price: ctx ? offerLabel(makeSandboxStarQuote({product,...ctx})) : priceView(product,mode,margin) }));
     if (visual && allowVisual) {
       try {
         return await sendCatalogWidget(
           env, chatId, visualCatalog(visible, { page, pageCount, mode }),
           "✦ برای دیدن جزئیات، دکمهٔ محصول را بزن.",
-          productListMarkup(visible, { page, pageCount, allowVisual: true, visual: true })
+          packageMarkup(productListMarkup(visible, { page, pageCount, allowVisual: true, visual: true }), Boolean(ctx))
         );
       } catch {
         console.warn("nexora_catalog_widget_unavailable");
@@ -276,7 +313,7 @@ async function showProducts(env, chatId, requestedPage = 0, { allowVisual = fals
       "", lines.join("\n\n"), ...offers, "", "برای دیدن شرایط و شروع خرید، محصول را انتخاب کن."
     ].join("\n");
     return await sendMessage(env, chatId, message, {
-      reply_markup: productListMarkup(visible, { page, pageCount, allowVisual })
+      reply_markup: packageMarkup(productListMarkup(visible, { page, pageCount, allowVisual }), Boolean(ctx) && allowVisual)
     });
   } catch {
     return sendMessage(env, chatId, "فعلاً کاتالوگ در دسترس نیست. موجودی یا قیمت حدسی نمایش داده نمی‌شود.", { reply_markup: mainMenuMarkup });
@@ -291,11 +328,12 @@ async function showProduct(env, chatId, serviceId) {
   }
   const mode = resolveAppMode(env);
   const margin = mode === "sandbox" ? Number(await getSetting(env.DB, "margin_bps", "2000")) : 0;
-  const canBuy = stockInfo(product).key === "available";
+  const quote = fullSandbox(env) ? makeSandboxStarQuote({product,...await quoteContext(env)}) : null;
+  const canBuy = stockInfo(product).key === "available" && (!fullSandbox(env) || Boolean(quote));
   await sendMessage(
     env,
     chatId,
-    productMessage(product, priceView(product, mode, margin)),
+    productMessage(product, fullSandbox(env) ? offerLabel(quote) : priceView(product,mode,margin)),
     { reply_markup: productDetailsMarkup(serviceId, canBuy ? product.available_stock : 0) }
   );
 }
@@ -314,7 +352,11 @@ function membershipActions(env, serviceId) {
   };
 }
 
-async function beginPurchase(env, chatId, userId, serviceId) {
+async function beginPurchase(env, chatId, userId, serviceId, checkoutKey) {
+  if (fullSandbox(env)) {
+    if (await sandboxMaintenanceEnabled(env)) return sendMessage(env,chatId,"خرید آزمایشی به‌دلیل تعمیر موقتاً بسته است.");
+    if (!await consumeSandboxAction(env,{actorId:userId,action:"purchase"})) return sendMessage(env,chatId,"درخواست‌ها زیاد است؛ یک دقیقه بعد دوباره امتحان کن.");
+  }
   let member;
   try {
     member = await isChannelMember(env, userId);
@@ -346,6 +388,16 @@ async function beginPurchase(env, chatId, userId, serviceId) {
       Number(product.available_stock) <= 0) {
     await sendMessage(env, chatId, "این محصول موجود نیست یا موجودی تازه و معتبر برای خرید در دسترس نیست.");
     return;
+  }
+
+  if (fullSandbox(env)) {
+    const quote = makeSandboxStarQuote({product,...await quoteContext(env)});
+    if (!quote) return sendMessage(env,chatId,"مبلغ آزمایشی معتبر نیست. سفارشی ثبت نشد.");
+    await env.DB.prepare("INSERT OR IGNORE INTO users (telegram_id) VALUES (?1)").bind(String(userId)).run();
+    const order = await createSandboxStarsOrder(env,{
+      userId,product,checkoutKey,stars:quote.amountXtr,snapshot:{...quote,margin_bps:quote.marginBps}
+    });
+    return renderSandboxStarsOrder(env,chatId,order);
   }
 
   if (resolveAppMode(env) === "sandbox") {
@@ -462,12 +514,17 @@ async function editProduct(env, chatId, adminId, text) {
   if (field === "stock") {
     const stock = Number(value);
     if (!Number.isInteger(stock) || stock < 0) return sendMessage(env, chatId, "موجودی باید عدد صحیح صفر یا بیشتر باشد.");
-    const product = await env.DB.prepare("SELECT source FROM products WHERE service_id = ?1 AND environment = ?2").bind(id, resolveAppMode(env)).first();
+    const product = await env.DB.prepare("SELECT source, manual_stock FROM products WHERE service_id = ?1 AND environment = ?2").bind(id, resolveAppMode(env)).first();
     if (!product) return sendMessage(env, chatId, "محصول پیدا نشد.");
     if (product.source !== "manual") return sendMessage(env, chatId, "موجودی محصول Paglu باید از API تأمین‌کننده دریافت شود؛ موجودی API را دستی override نمی‌کنیم.");
     await env.DB.prepare("UPDATE products SET manual_stock = ?1, available_stock = ?1, updated_at = ?2 WHERE service_id = ?3 AND environment = ?4")
       .bind(stock, nowIso(), id, resolveAppMode(env)).run();
     await writeAudit(env.DB, adminId, "product.stock.updated", "product", id, { stock });
+    if(fullSandbox(env)) {
+      const before = Number(product.manual_stock ?? 0);
+      const kind = before > 0 && stock === 0 ? "stock" : before === 0 && stock > 0 ? "restock" : null;
+      if(kind) await stageSandboxNotice(env,{kind,eventKey:newId()});
+    }
     return sendMessage(env, chatId, `موجودی ${id} به ${stock} تغییر کرد.`);
   }
   if (!column) return sendMessage(env, chatId, "فیلد ناشناخته است. از /producthelp استفاده کن.");
@@ -504,6 +561,13 @@ async function createManualOrder(env, chatId, adminId, text) {
     return sendMessage(env, chatId, "فرمت: /manualorder TELEGRAM_ID|عنوان سفارش|مبلغ|ارز|یادداشت اختیاری");
   }
   if (!/^\d+(?:[.,]\d{1,8})?$/.test(amount)) return sendMessage(env, chatId, "مبلغ نامعتبر است.");
+  if (fullSandbox(env)) {
+    if (!/^[1-9]\d{0,15}$/.test(targetId)) return sendMessage(env,chatId,"شناسهٔ کاربر آزمایشی معتبر نیست.");
+    const target = await env.DB.prepare("SELECT telegram_id FROM users WHERE telegram_id=?1 AND status='active'").bind(targetId).first();
+    if (!target) return sendMessage(env,chatId,"کاربر باید قبلاً ربات آزمایشی را شروع کرده باشد.");
+    if (!/^[1-9]\d{0,5}$/.test(amount) || !["XTR","TEST"].includes(currency.toUpperCase()))
+      return sendMessage(env,chatId,"سفارش دستی آزمایشی فقط مبلغ نمونهٔ صحیح با واحد XTR یا TEST می‌پذیرد.");
+  }
   const orderId = `manual_${newId()}`;
   const environment = resolveAppMode(env);
   await env.DB.prepare(
@@ -521,6 +585,7 @@ async function createManualOrder(env, chatId, adminId, text) {
   ).run();
   await writeAudit(env.DB, adminId, "order.manual.created", "order", orderId, { targetId, currency });
   await sendMessage(env, chatId, `سفارش دستی ${orderId} ثبت شد. وضعیت: در انتظار اقدام مدیر.`);
+  if (fullSandbox(env)) return; // Local only; the user may open their order history themselves.
   try {
     await sendMessage(env, targetId, `[brand] سفارش اختصاصی برای شما ثبت شد.\nعنوان: ${title}\nمبلغ: ${amount} ${currency.toUpperCase()}\nوضعیت: در انتظار تکمیل توسط پشتیبانی${note ? `\nتوضیح: ${note}` : ""}`);
   } catch {
@@ -538,6 +603,18 @@ async function deliverManualOrder(env, chatId, adminId, text) {
     "SELECT * FROM orders WHERE id = ?1 AND environment = ?2 AND status = 'manual_pending'"
   ).bind(orderId, resolveAppMode(env)).first();
   if (!order) return sendMessage(env, chatId, "سفارش دستی در انتظار تحویل پیدا نشد.");
+  if (fullSandbox(env)) {
+    if (!/^manual_[a-f0-9-]{36}$/.test(order.id) || !/^[1-9]\d{0,15}$/.test(String(order.telegram_id)))
+      return sendMessage(env,chatId,"این سفارش دستی آزمایشی معتبر نیست.");
+    if (delivery !== "TEST") return sendMessage(env,chatId,"برای تحویل آزمایشی از /deliverorder ORDER_ID|TEST استفاده کن؛ اطلاعات واقعی نفرست.");
+    const code = createSandboxDelivery(orderId,1);
+    const changed = await env.DB.prepare(`UPDATE orders SET status='delivered',delivered_products_json=?1,updated_at=?2
+      WHERE id=?3 AND environment='sandbox' AND status='manual_pending'`).bind(JSON.stringify(code),nowIso(),orderId).run();
+    if (!Number(changed.meta?.changes || 0)) return sendMessage(env,chatId,"تحویل قبلاً ثبت شده است.");
+    await writeAudit(env.DB,adminId,"order.manual.delivered","order",orderId);
+    await stageSandboxNotice(env,{kind:"delivery",eventKey:orderId});
+    return sendMessage(env,chatId,"کد ساختگی در رسید خصوصی مشتری ثبت شد؛ هیچ پیامی ارسال نشد.");
+  }
   try {
     await sendMessage(env, order.telegram_id, `[shield] تحویل سفارش ${orderId}\n\n${delivery}`);
   } catch {
@@ -666,19 +743,53 @@ async function sandboxReceiptOrder(env, orderId, userId) {
   ).bind(orderId, String(userId)).first();
 }
 
-async function showOwnOrders(env, chatId, userId) {
+async function showOwnOrders(env, chatId, userId, page=0) {
   const mode = resolveAppMode(env);
+  const size = fullSandbox(env) ? 6 : 10;
   const result = await env.DB.prepare(
-    `SELECT id, service_id, status FROM orders WHERE telegram_id = ?1 AND environment = ?2
-     ORDER BY created_at DESC, rowid DESC LIMIT 10`
-  ).bind(String(userId), mode).all();
-  const orders = result.results || [];
-  const buttons = mode === "sandbox" ? orders.filter(order => sandboxOrderId(order.id)).map(order =>
-    [{ text: `🧾 رسید ${order.id.slice(-8)}`, callback_data: `receipt:${order.id}` }]
-  ) : [];
-  return sendMessage(env, chatId, summarizeOrders(orders), {
-    reply_markup: buttons.length ? { inline_keyboard: buttons } : mainMenuMarkup
-  });
+    `SELECT id, service_id, status FROM orders WHERE telegram_id=?1 AND environment=?2
+     ORDER BY created_at DESC, rowid DESC LIMIT ?3 OFFSET ?4`
+  ).bind(String(userId),mode,size+1,page*size).all();
+  const rows = result.results || [], orders = rows.slice(0,size);
+  const rowsButtons = mode === "sandbox" ? orders.flatMap(order => {
+    const target = sandboxOrderId(order.id) ? `receipt:${order.id}` :
+      fullSandbox(env) ? sandboxStarsReceiptCallback(order.id) ??
+        (/^manual_[a-f0-9-]{36}$/.test(order.id) ? "manualreceipt:"+order.id : null) : null;
+    return target ? [[{text:`🧾 رسید ${order.id.slice(-8)}`,callback_data:target}]] : [];
+  }) : [];
+  if(fullSandbox(env) && (page || rows.length>size)) rowsButtons.push([
+    ...(page?[{text:"‹ قبلی",callback_data:"orders:page:"+(page-1)}]:[]),
+    ...(rows.length>size?[{text:"بعدی ›",callback_data:"orders:page:"+(page+1)}]:[])
+  ]);
+  return sendMessage(env,chatId,summarizeOrders(orders),{reply_markup:rowsButtons.length?{inline_keyboard:rowsButtons}:mainMenuMarkup});
+}
+
+async function packagePreCheckout(env,order) {
+  if (await sandboxMaintenanceEnabled(env)) return "خرید آزمایشی موقتاً بسته است.";
+  if (!await consumeSandboxAction(env,{actorId:order.telegram_id,action:"mock-payment",limit:10})) return "درخواست‌ها زیاد است؛ بعداً امتحان کن.";
+  if (!await isChannelMember(env,Number(order.telegram_id))) return "برای ادامهٔ پرداخت باید عضو کانال باشی.";
+  const product = await findProduct(env,order.service_id);
+  if (!product || stockInfo(product).key!=="available" || product.available_stock<order.quantity) return "موجودی قابل تأیید نیست.";
+  // The invoice keeps its original price; only provider/stock freshness is checked.
+  return Boolean(makeSandboxStarQuote({product,...await quoteContext(env)}));
+}
+const awardIds = o => ({orderId:o.id,userId:o.telegram_id});
+function adminDeps(env,chatId,userId) {
+  return {
+    getSnapshot:()=>readSandboxCatalogSnapshot(env),
+    getMargin:async()=>Number(await getSetting(env.DB,"margin_bps","2000")),
+    setMaintenance:enabled=>env.DB.batch([
+      env.DB.prepare(`INSERT INTO app_settings(setting_key,setting_value,updated_by,updated_at) VALUES('maintenance_mode',?1,?2,?3)
+        ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_by=excluded.updated_by,updated_at=excluded.updated_at`)
+        .bind(String(enabled),String(userId),nowIso()),
+      env.DB.prepare("INSERT INTO admin_audit_logs(id,admin_telegram_id,action,target_type,details_json) VALUES(?1,?2,'sandbox.maintenance','settings',?3)")
+        .bind(newId(),String(userId),JSON.stringify({enabled}))
+    ]),
+    previewProduct:serviceId=>showProduct(env,chatId,serviceId),
+    previewNotice:kind=>sandboxNoticePreview(env,{kind,actorId:userId,chatId,chatType:"private"}),
+    refund:async orderId=>(await refundSandboxStarsOrder(env,{adminId:userId,orderId,
+      onRefunded:o=>maybeReverseSandboxReferral(env,awardIds(o))})).changed
+  };
 }
 
 function showAlertPreview(env, chatId) {
@@ -691,9 +802,40 @@ async function handleCallback(env, query) {
   const data = String(query.data || "");
   const chatId = query.message?.chat?.id;
   const userId = query.from?.id;
-  await answerCallbackQuery(env, query.id).catch(() => {});
-
   const allowVisual = query.message?.chat?.type === "private";
+  const privateOwner = allowVisual && String(chatId) === String(userId) && Number.isSafeInteger(userId) && userId > 0;
+  if (fullSandbox(env) && await handleSandboxStarsCallback(env,query,{
+    preCheckout:o=>packagePreCheckout(env,o),
+    onDelivered:async o=>{
+      await stageSandboxNotice(env,{kind:"delivery",eventKey:o.id});
+      await maybeAwardSandboxReferral(env,awardIds(o));
+    },
+    onRefunded:o=>maybeReverseSandboxReferral(env,awardIds(o))
+  })) return;
+  await answerCallbackQuery(env, query.id).catch(() => {});
+  if (data.startsWith("admin:") && !privateOwner) return;
+  if (fullSandbox(env)) {
+    if (await packageSupportCallback(env,query)) return;
+    if (data.startsWith("pkgadm:")) {
+      if (privateOwner) await showPackageAdmin(env,chatId,userId,data.slice(7),adminDeps(env,chatId,userId));
+      return;
+    }
+    if (data.startsWith("catx:")) {
+      if (privateOwner) await handlePackageCatalogCallback(env,chatId,data,await packageCatalogDeps(env));
+      return;
+    }
+    if (/^manualreceipt:manual_[a-f0-9-]{36}$/.test(data)) {
+      if (!privateOwner) return;
+      const order = await env.DB.prepare(`SELECT * FROM orders WHERE environment='sandbox' AND id=?1 AND telegram_id=?2`)
+        .bind(data.slice(14),String(userId)).first();
+      if (!order) return sendMessage(env,chatId,"سفارش دستی آزمایشی پیدا نشد.");
+      let title = "سفارش دستی";
+      try { title = plainText(JSON.parse(order.price_snapshot_json)?.title,96) || title; } catch {}
+      return sendMessage(env,chatId,sandboxReceipt(order,title,sandboxCodes(order)));
+    }
+    if (privateOwner && /^wallet:[0-9]{1,6}$/.test(data)) return showSandboxWallet(env,chatId,userId,Number(data.slice(7)));
+    if (privateOwner && /^orders:page:[0-9]{1,6}$/.test(data)) return showOwnOrders(env,chatId,userId,Number(data.slice(12)));
+  }
   if (data === "products:back") return showProducts(env, chatId, 0, { allowVisual });
   if (/^catalog:visual:[0-9]{1,6}$/.test(data)) return showProducts(env, chatId, Number(data.slice(15)), { allowVisual, visual: true });
   if (/^catalog:[0-9]{1,6}$/.test(data)) return showProducts(env, chatId, Number(data.slice(8)), { allowVisual });
@@ -703,8 +845,8 @@ async function handleCallback(env, query) {
   }
 
   if (data.startsWith("buy:") || data.startsWith("membership:")) {
-    if (!allowVisual) return sendMessage(env, chatId, privateShopOnly);
-    return beginPurchase(env, chatId, userId, data.slice(data.indexOf(":") + 1));
+    if (!privateOwner) return sendMessage(env, chatId, privateShopOnly);
+    return beginPurchase(env, chatId, userId, data.slice(data.indexOf(":") + 1), query.id);
   }
 
   if (data === "orders:list") {
@@ -746,6 +888,10 @@ async function handleCallback(env, query) {
     const receipt = sandboxReceipt(finalOrder, sandboxProductName(order), delivery ?? []);
     const reply = await sendMessage(env, chatId, receipt, { reply_markup: sandboxOrderActions(finalOrder) });
     if (failed) return reply;
+    if (fullSandbox(env)) {
+      await stageSandboxNotice(env,{kind:"delivery",eventKey:orderId});
+      return reply;
+    }
     const alerts = env.SANDBOX_ALERTS_CHAT_ID;
     if (env.SANDBOX_ALERTS_ENABLED === "YES" && typeof alerts === "string" && /^-100[0-9]+$/.test(alerts)) {
       try {
@@ -798,12 +944,26 @@ async function handleCallback(env, query) {
 async function handleMessage(env, message) {
   const chatId = message.chat.id;
   const user = message.from;
+  if (!Number.isSafeInteger(user?.id) || user.id <= 0) return;
   const userId = String(user.id);
   const text = String(message.text || "").trim();
 
+  const inPrivate = message.chat.type==="private" && String(chatId)===userId;
+  const invite = fullSandbox(env) && inPrivate ? /^\/start ref_([1-9]\d{0,15})$/.exec(text) : null;
+  if (invite) await recordSandboxReferral(env,{chatId,userId,referrerId:invite[1]});
   await ensureUser(env.DB, user);
 
-  if (text === "/start" || text === "/start nexora") return showWelcome(env, chatId);
+  if (text === "/start" || text === "/start nexora" || invite) return showWelcome(env, chatId);
+  if (fullSandbox(env)) {
+    if (await packageAdminCommand(env,message,adminDeps(env,chatId,user.id))) return;
+    if (await packageSupportMessage(env,message)) return;
+    if (/^\/search(?:@[A-Za-z0-9_]+)?(?:\s|$)/u.test(text)) {
+      if (inPrivate) return handlePackageCatalogSearch(env,chatId,text,await packageCatalogDeps(env));
+      return;
+    }
+  }
+  if (/^\/(admin|producthelp|addproduct|editproduct|hideproduct|showproduct|deleteproduct|manualorder|deliverorder|setemoji|emojihelp|setmargin)(?:\s|$)/.test(text)
+     && !inPrivate) return;
 
   // This generic sample can be previewed without granting admin access.
   if (text === "/alertpreview") {
@@ -890,6 +1050,8 @@ async function handleMessage(env, message) {
   if (text === "🛒 خرید محصول") return showProducts(env, chatId, 0, { allowVisual: message.chat.type === "private" });
 
   if (text === "💰 کیف پول من") {
+    if (!inPrivate) return;
+    if (fullSandbox(env)) return showSandboxWallet(env,chatId,userId);
     const row = await env.DB.prepare(
       `SELECT
         COALESCE(SUM(CASE WHEN entry_type = 'credit' THEN amount_minor ELSE -amount_minor END), 0) AS balance
@@ -925,6 +1087,8 @@ async function handleMessage(env, message) {
   }
 
   if (text === "🎁 دعوت و کسب اعتبار") {
+    if (!inPrivate) return;
+    if (fullSandbox(env)) return showSandboxReferral(env,chatId,userId);
     try {
       const bot = await getMe(env);
       return sendMessage(env, chatId, `لینک دعوت شما:\nhttps://t.me/${bot.username}?start=ref_${userId}\n\nشرایط و مبلغ پاداش هنوز توسط مدیر تنظیم نشده است.`, { reply_markup: mainMenuMarkup });
@@ -934,30 +1098,43 @@ async function handleMessage(env, message) {
   }
 
   if (text === "📘 راهنمای استفاده") {
+    if(fullSandbox(env)) return sendMessage(env,chatId,[
+      "📘 راهنمای نکسورا | نسخهٔ آزمایشی",
+      "• پیدا کردن محصول: «خرید محصول» ← دسته‌بندی یا /search",
+      "• برای دیدن کاتالوگ نیازی به عضویت نیست؛ برای خرید عضویت بررسی می‌شود.",
+      "• Stars این نسخه ساختگی‌اند و مبلغی پرداخت نمی‌شود.",
+      "• رسید و کد ساختگی در «سفارش‌های من» در دسترس است.",
+      "• مشکل پرداخت: /paysupport | مشکل تحویل: /deliverysupport",
+      "• وضعیت و پیام‌های پشتیبانی: /supporthistory"
+    ].join("\n"),{reply_markup:mainMenuMarkup});
     return sendMessage(env, chatId, "۱. محصولات را مشاهده کن.\n۲. جزئیات و موجودی را بررسی کن.\n۳. برای خرید، عضویت کانال بررسی می‌شود.\n۴. سفارش و پرداخت طبق دستور ربات انجام می‌شود.\n\nدر محیط آزمایشی هیچ پرداخت واقعی انجام نمی‌شود.", { reply_markup: mainMenuMarkup });
   }
 
-  const openTicket = await env.DB.prepare(
-    `SELECT id FROM tickets
-     WHERE telegram_id = ?1 AND environment = ?2 AND status IN ('open','waiting_admin','waiting_user')
-     ORDER BY updated_at DESC LIMIT 1`
-  ).bind(userId, resolveAppMode(env)).first();
+  if (fullSandbox(env)) {
+    if (await packageSupportFallback(env,message)) return;
+  } else {
+    const openTicket = await env.DB.prepare(
+      `SELECT id FROM tickets
+       WHERE telegram_id = ?1 AND environment = ?2 AND status IN ('open','waiting_admin','waiting_user')
+       ORDER BY updated_at DESC LIMIT 1`
+    ).bind(userId, resolveAppMode(env)).first();
 
-  if (message.chat.type === "private" && openTicket && (message.text || message.photo || message.document)) {
-    await env.DB.prepare(
-      `INSERT INTO ticket_messages(id, ticket_id, sender_telegram_id, message_text, telegram_file_id)
-       VALUES (?1, ?2, ?3, ?4, ?5)`
-    ).bind(
-      newId(),
-      openTicket.id,
-      userId,
-      message.text || null,
-      message.photo?.at(-1)?.file_id || message.document?.file_id || null
-    ).run();
-    await env.DB.prepare(
-      "UPDATE tickets SET status = 'waiting_admin', updated_at = ?1 WHERE id = ?2"
-    ).bind(nowIso(), openTicket.id).run();
-    return sendMessage(env, chatId, "پیامت به تیکت پشتیبانی اضافه شد.");
+    if (message.chat.type === "private" && openTicket && (message.text || message.photo || message.document)) {
+      await env.DB.prepare(
+        `INSERT INTO ticket_messages(id, ticket_id, sender_telegram_id, message_text, telegram_file_id)
+         VALUES (?1, ?2, ?3, ?4, ?5)`
+      ).bind(
+        newId(),
+        openTicket.id,
+        userId,
+        message.text || null,
+        message.photo?.at(-1)?.file_id || message.document?.file_id || null
+      ).run();
+      await env.DB.prepare(
+        "UPDATE tickets SET status = 'waiting_admin', updated_at = ?1 WHERE id = ?2"
+      ).bind(nowIso(), openTicket.id).run();
+      return sendMessage(env, chatId, "پیامت به تیکت پشتیبانی اضافه شد.");
+    }
   }
 
   return sendMessage(env, chatId, "گزینه موردنظر را از منوی اصلی انتخاب کن.", { reply_markup: mainMenuMarkup });

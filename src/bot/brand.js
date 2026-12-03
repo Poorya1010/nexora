@@ -26,6 +26,10 @@ export function previewDeliveryNotice() {
 
 const ORDER_STATUS = {
   delivered: "تحویل‌شده",
+  sandbox_stars_pending: "منتظر پرداخت آزمایشی Stars",
+  sandbox_stars_failed: "پرداخت آزمایشی ناموفق",
+  sandbox_stars_expired: "مهلت فاکتور تمام شده",
+  sandbox_stars_refunded: "بازپرداخت آزمایشی ثبت شد",
   sandbox_awaiting_test_payment: "منتظر پرداخت آزمایشی",
   sandbox_payment_failed: "پرداخت آزمایشی ناموفق",
   awaiting_payment: "منتظر پرداخت",
