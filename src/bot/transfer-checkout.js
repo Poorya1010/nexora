@@ -1,9 +1,9 @@
 import { sendMessage, sendProtectedMessage } from "../integrations/telegram.js";
-import { parseNobitexOrderbookRate, quoteSandboxTransferPrice } from "../core/transfer-pricing.js";
+import { quoteSandboxTransferPrice } from "../core/transfer-pricing.js";
+import { resolveSandboxTransferRate, NOBITEX_MAX_AGE_MS, SYNTHETIC_MAX_AGE_MS } from "../core/transfer-rate.js";
 import { plainText, stockInfo } from "./catalog-view.js";
 import { countFa } from "./brand.js";
 
-const endpoint="https://apiv2.nobitex.ir/v3/orderbook/USDTIRT";
 const pid=/^[A-Za-z0-9_-]{1,48}$/;
 const oid=/^transfer_[a-f0-9-]{36}$/;
 const button=(text,callback_data)=>({text,callback_data});
@@ -14,13 +14,6 @@ const cap=product=>stockInfo(product).key==="available"?Math.min(10,product.avai
 const clock=()=>new Date().toISOString();
 const prompt=id=>"🔢 تعداد دلخواه | فاکتور تومانی آزمایشی\nمحصول: "+id+"\nبه همین پیام با عدد ۱ تا ۱۰ جواب بده.";
 function normalizedNumber(v){return String(v??"").trim().replace(/[۰-۹٠-٩]/g,d=>String(d.charCodeAt(0)-(d>="۰"?0x06f0:0x0660)));}
-async function payRate(env,ctx){
-  if(env.SANDBOX_TRANSFER_NOBITEX_RATE!=="YES")
-    return {source:"synthetic",irrPerUsdt:ctx.snapshot.fxIrrPerUsdt,observedAt:ctx.snapshot.syncedAt};
-  const res=await fetch(endpoint,{method:"GET",redirect:"error",headers:{Accept:"application/json"},signal:AbortSignal.timeout(6000)});
-  if(!res.ok||res.redirected)throw new Error("NEXORA_FX_UNAVAILABLE");
-  return parseNobitexOrderbookRate(await res.json(),{symbol:"USDTIRT",priceUnit:"IRR"});
-}
 export function transferCatalogPrice(product,ctx){
   const item=ctx?.snapshot?.products?.[product.service_id];
   if(!item||!cap(product))return null;
@@ -52,10 +45,10 @@ async function createInvoice(env,chat,who,id,n,checkoutKey,deps){
   if(!item)return sendMessage(env,chat.id,"قیمت تومانی این محصول هنوز برای تست آماده نیست.");
   let quote;
   try {
-    const rate=await payRate(env,ctx);
+    const rate=await resolveSandboxTransferRate(env,ctx.snapshot);
     quote=quoteSandboxTransferPrice({environment:"sandbox",costUsdtMicros:item.costMicroUsdt,rate,
       stock:cap(product),quantity:n,marginBps:ctx.marginBps,readOnlyNobitexAuthorized:env.SANDBOX_TRANSFER_NOBITEX_RATE==="YES",
-      maxRateAgeMs:rate.source==="nobitex"?120_000:30*60_000});
+      maxRateAgeMs:rate.source==="nobitex"?NOBITEX_MAX_AGE_MS:SYNTHETIC_MAX_AGE_MS});
   }catch{return sendMessage(env,chat.id,"نرخ یا قیمت معتبر در دسترس نیست؛ فاکتور صادر نشد.");}
   const total=Number(quote.invoiceToman);
   if(!Number.isSafeInteger(total)||total<1||total>1_000_000_000)return sendMessage(env,chat.id,"مبلغ خارج از محدودهٔ تست است.");

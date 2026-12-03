@@ -1,3 +1,5 @@
+import { inspectSandboxTransferRate } from "../core/transfer-rate.js";
+import { handleBuyerTransferOrderCallback,showBuyerTransferOrders } from "./transfer-order-history.js";
 import { sandboxTransferEnabled,transferCatalogPrice,transferInvoiceCallback,transferInvoiceMessage,fulfillMockTransfer } from "./transfer-checkout.js";
 import { hasTransferContactRegistration,sendTransferContactRegistrationPrompt,handleTransferContactCallback,handleTransferContactMessage } from "./transfer-contact.js";
 import { transferCallback,transferMessage } from "./transfer-review.js";
@@ -902,6 +904,7 @@ async function handleCallback(env, query) {
   const userId = query.from?.id;
   const allowVisual = query.message?.chat?.type === "private";
   const privateOwner = allowVisual && String(chatId) === String(userId) && Number.isSafeInteger(userId) && userId > 0;
+  if (await handleBuyerTransferOrderCallback(env,query)) return;
   if (await handleTransferContactCallback(env,query)) return;
   if (data.startsWith("trx:")) {
     if(query.id)await answerCallbackQuery(env,query.id).catch(()=>{});
@@ -1000,6 +1003,10 @@ async function handleCallback(env, query) {
     return beginPurchase(env, chatId, userId, data.slice(data.indexOf(":") + 1), query.id);
   }
 
+  if (data === "xtoh:archive") {
+    if(privateOwner&&sandboxTransferEnabled(env))return showOwnOrders(env,chatId,userId);
+    return;
+  }
   if (data === "orders:list") {
     if (!allowVisual) return sendMessage(env, chatId, privateShopOnly);
     return showOwnOrders(env, chatId, userId);
@@ -1113,6 +1120,18 @@ async function handleMessage(env, message) {
   if (await handleTransferContactMessage(env,message)) return;
   if (await transferMessage(env,message,transferEffects(env))) return;
   if (await transferInvoiceMessage(env,message,transferDeps(env))) return;
+  if (text==="/transferrate") {
+    if(!sandboxTransferEnabled(env)||!inPrivate||userId!==String(env.ADMIN_TELEGRAM_ID))return;
+    // One read-only sample; does not change the rate used by invoices.
+    const r=await inspectSandboxTransferRate({...env,SANDBOX_TRANSFER_NOBITEX_RATE:"YES"},{requesterId:user.id,chat:message.chat});
+    if(!r)return;
+    const configured=env.SANDBOX_TRANSFER_NOBITEX_RATE==="YES"?"منبع فاکتور: نوبیتکس":"منبع فاکتور همچنان نرخ نمونه است.";
+    const irr=Number(r.rateIrrPerUsdt);
+    const checked=r.status==="fresh"&&Number.isSafeInteger(irr)&&irr>0
+      ?"✅ نرخ تازهٔ نوبیتکس خوانده شد.\nبه ازای یک تتر: "+countFa(irr)+" ریال.\nزمان نرخ: "+r.observedAt
+      :"⚠️ نرخ تازه از داخل ربات تأیید نشد."+(r.code?"\nکد وضعیت: "+r.code:"");
+    return sendMessage(env,chatId,"🧪 نتیجهٔ بررسی فقط‌خواندنی\n"+checked+"\n"+configured,{protect_content:true});
+  }
   if (sandboxTransferEnabled(env) && text==="/transferreviews" && inPrivate && userId===String(env.ADMIN_TELEGRAM_ID))
     return transferCallback(env,{data:"trx:queue:0",from:user,message:{chat:message.chat}},transferEffects(env));
   if (text === "/start" || text === "/start nexora" || invite) return showWelcome(env, chatId);
@@ -1238,6 +1257,7 @@ async function handleMessage(env, message) {
   }
 
   if (text === "📦 سفارش‌های من") {
+    if (await showBuyerTransferOrders(env,message.chat,user.id)) return;
     if (message.chat.type !== "private") return sendMessage(env, chatId, privateShopOnly);
     return showOwnOrders(env, chatId, userId);
   }

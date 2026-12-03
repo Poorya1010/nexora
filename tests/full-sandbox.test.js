@@ -26,9 +26,15 @@ function fixture(t) {
   };
   const env={APP_MODE:"sandbox",SANDBOX_FULL_PACKAGE:"YES",DB,ADMIN_TELEGRAM_ID:"3",SANDBOX_REPORT_VIEWER_IDS:"5",
     TELEGRAM_BOT_TOKEN:"mock",TELEGRAM_WEBHOOK_SECRET:"mock-secret",SANDBOX_ALERTS_ENABLED:"YES",SANDBOX_ALERTS_CHAT_ID:"-1001122"};
-  const seen=[]; let membership="member", i=0;
+  const seen=[]; let membership="member", i=0, rateStub=null;
   t.mock.method(globalThis,"fetch",async(url,opts)=>{
     const dest=new URL(url), method=dest.pathname.split("/").pop();
+    if(rateStub&&dest.hostname==="apiv2.nobitex.ir"){
+      assert.equal(dest.pathname,"/v3/orderbook/USDTIRT");
+      assert.equal(opts.method,"GET");
+      assert.equal(new Headers(opts.headers).has("X-API-Key"),false);
+      return rateStub();
+    }
     assert.equal(dest.hostname,"api.telegram.org","never use supplier/FX externally");
     assert.ok(["sendMessage","sendDocument","getChatMember","getMe","answerCallbackQuery"].includes(method),method);
     const data=method==="sendDocument"?{chat_id:Number(opts.body.get("chat_id")),csv:await opts.body.get("document").text()}:JSON.parse(opts.body);
@@ -43,7 +49,7 @@ function fixture(t) {
     assert.equal(res.status,200,await res.text());
     return seen.findLast(s=>s.method==="sendMessage"||s.method==="sendDocument");
   };
-  return {sql,env,seen,send,member:v=>{membership=v;},message:(id,text,type="private",chat=id,reply_to_message)=>send({message:{message_id:i+1,from:{id},chat:{id:chat,type},text,reply_to_message}}),
+  return {sql,env,seen,send,setRate:r=>{rateStub=r;},member:v=>{membership=v;},message:(id,text,type="private",chat=id,reply_to_message)=>send({message:{message_id:i+1,from:{id},chat:{id:chat,type},text,reply_to_message}}),
     cb:(id,data,key="q"+(i+1),chat=id,type="private")=>send({callback_query:{id:key,from:{id},message:{chat:{id:chat,type}},data}})};
 }
 const keys=m=>m.reply_markup?.inline_keyboard?.flat()??[];
@@ -361,13 +367,39 @@ test("manual transfer sandbox verifies own contact then creates a fixed toman in
   assert.equal(sql.prepare("SELECT status FROM sandbox_transfer_reviews").get().status,"received");
   await cb(2,"trx:approve:"+o.id);
   assert.equal(sql.prepare("SELECT status FROM sandbox_transfer_reviews").get().status,"received");
-  const confirm=await cb(3,"trx:approve:"+o.id);
+  const bank=await cb(3,"trx:approve:"+o.id);
+  assert.equal(bank.reply_markup.force_reply,true);
+  const confirm=await message(3,"DEMO-BANK-001 | 250000","private",3,{from:{is_bot:true},message_id:seen.indexOf(bank)+1,text:bank.text});
   const ok=keys(confirm).find(b=>b.callback_data.startsWith("trx:ok:")).callback_data;
   await cb(3,ok);await cb(3,ok);
   assert.equal(sql.prepare("SELECT status FROM sandbox_transfer_reviews").get().status,"approved");
   assert.equal(sql.prepare("SELECT status FROM sandbox_transfer_orders").get().status,"fulfilled_mock");
+  const history=await message(1,"📦 سفارش‌های من");
+  assert.match(history.text,/تسویه: رسید نمونه تأیید شد/);
+  assert.match(history.text,/تحویل: تحویل آزمایشی انجام شد/);
+  assert.equal(history.protect_content,true);
+  assert.doesNotMatch(history.text,/DEMO-BANK-001|NEXORA-MOCK-/);
+  const ownDetail=keys(history).find(b=>b.callback_data.startsWith("xtoh:item:")).callback_data;
+  const other=await cb(2,ownDetail);
+  assert.match(other.text,/پیدا نشد/);
+
   assert.equal(seen.filter(x=>x.chat_id===1&&x.text?.includes("NEXORA-MOCK-")).length,1);
   assert.ok(!JSON.stringify(seen).includes("+15550101001"));
   assert.ok(!JSON.stringify(seen).includes("demo@example.com"));
   assert.equal(sql.prepare("SELECT count(*) n FROM orders").get().n,0);
+});
+
+test("owner can probe rate through the private bot command without switching invoices to Nobitex",async t=>{
+  const {env,seen,setRate,message}=fixture(t);
+  env.SANDBOX_TRANSFER_CHECKOUT="YES";
+  let calls=0;
+  setRate(()=>{calls++;return Response.json({status:"ok",lastUpdate:Date.now()-400,asks:[["1000000","4"]]});});
+  await message(2,"/transferrate");await message(3,"/transferrate","supergroup",-123);
+  assert.equal(calls,0);
+  assert.match((await message(3,"/transferrate")).text,/نرخ تازهٔ نوبیتکس خوانده شد/);
+  assert.equal(calls,1);
+  assert.equal(env.SANDBOX_TRANSFER_NOBITEX_RATE,undefined);
+  assert.match(seen.at(-1).text,/نرخ نمونه/);
+  setRate(()=>Response.json({status:"ok",lastUpdate:Date.now()-200_000,asks:[["1000000","4"]]}));
+  assert.match((await message(3,"/transferrate")).text,/TRANSFER_RATE_STALE/);
 });
