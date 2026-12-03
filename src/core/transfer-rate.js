@@ -58,7 +58,7 @@ async function parseBounded(response){
   }
 }
 
-async function freshNobitexRate({fetchImpl=globalThis.fetch,now=Date.now,timeoutMs=MAX_TIMEOUT_MS}={}){
+export async function freshNobitexRate({fetchImpl=globalThis.fetch,now=Date.now,timeoutMs=MAX_TIMEOUT_MS}={}){
   if(!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>MAX_TIMEOUT_MS)throw problem("TRANSFER_RATE_CONFIG_INVALID");
   const controller=new AbortController();
   let timer;
@@ -71,13 +71,13 @@ async function freshNobitexRate({fetchImpl=globalThis.fetch,now=Date.now,timeout
       // Nobitex's documented public read-only market-data endpoint. Never forward credentials,
       // runtime headers, Telegram identifiers, custom URLs, or follow redirects.
       response=await fetchImpl(NOBITEX_URL,{
-        method:"GET",redirect:"error",credentials:"omit",
+        method:"GET",redirect:"manual",credentials:"omit",
         headers:{Accept:"application/json","Cache-Control":"no-cache"},signal:controller.signal
       });
     }catch{
       throw problem(controller.signal.aborted?"TRANSFER_RATE_TIMEOUT":"TRANSFER_RATE_NETWORK");
     }
-    if(response?.redirected||(response?.url&&response.url!==NOBITEX_URL)) {
+    if((response?.status>=300&&response.status<400)||response?.redirected||(response?.url&&response.url!==NOBITEX_URL)) {
       controller.abort();
       throw problem("TRANSFER_RATE_REDIRECT");
     }
