@@ -22,3 +22,7 @@ enabled = true
 directory = "./public"
 binding = "ASSETS"
 run_worker_first = true
+
+# Preview is a read-only smoke target: no Telegram secrets or D1 bindings.
+[previews.vars]
+APP_MODE = "sandbox"
