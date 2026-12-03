@@ -7,6 +7,7 @@ export const SANDBOX_PRODUCTS = [
     service_id: "DEMO_MUSIC_1M",
     name: "نمونه آزمایشی اشتراک موسیقی ۱ ماهه",
     available_stock: 5,
+    test_cost_minor: 100,
     requires_shein_verification: false,
     prices: { upiPrice: 50, cryptoPrice: 0.5 },
     is_sandbox: true

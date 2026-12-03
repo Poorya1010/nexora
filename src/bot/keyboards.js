@@ -1,8 +1,10 @@
+const styledKey = (text, style) => ({ text, style });
+
 export const MAIN_MENU = [
-  [{ text: "🛒 خرید محصول" }, { text: "💰 کیف پول من" }],
-  [{ text: "📦 سفارش‌های من" }, { text: "🔑 API من" }],
-  [{ text: "🎫 پشتیبانی" }, { text: "📢 عضویت در کانال" }],
-  [{ text: "🎁 دعوت و کسب اعتبار" }, { text: "📘 راهنمای استفاده" }]
+  [styledKey("🛒 خرید محصول", "danger"), styledKey("💰 کیف پول من", "danger")],
+  [styledKey("📦 سفارش‌های من", "success"), styledKey("🔑 API من", "success")],
+  [styledKey("🎫 پشتیبانی", "primary"), styledKey("📢 عضویت در کانال", "primary")],
+  [styledKey("🎁 دعوت و کسب اعتبار", "success"), styledKey("📘 راهنمای استفاده", "success")]
 ];
 
 export const mainMenuMarkup = {
@@ -11,9 +13,8 @@ export const mainMenuMarkup = {
   is_persistent: true
 };
 
-export function productListMarkup(products) {
-  return {
-    inline_keyboard: products.slice(0, 30).map((product) => {
+export function productListMarkup(products, { page = 0, pageCount = 1 } = {}) {
+  const rows = products.map((product) => {
       const stock = product.available_stock;
       const marker = stock === null || stock === undefined
         ? "⚪"
@@ -22,8 +23,12 @@ export function productListMarkup(products) {
         text: `${marker} ${product.name}`.slice(0, 60),
         callback_data: `product:${product.service_id}`
       }];
-    })
-  };
+    });
+  const nav = [];
+  if (page > 0) nav.push({ text: "‹ قبلی", callback_data: `catalog:${page - 1}` });
+  if (page + 1 < pageCount) nav.push({ text: "بعدی ›", callback_data: `catalog:${page + 1}` });
+  if (nav.length) rows.push(nav);
+  return { inline_keyboard: rows };
 }
 
 export function productDetailsMarkup(serviceId, stock) {
