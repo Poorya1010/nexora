@@ -1,5 +1,5 @@
 export const BRAND = "NEXORA | نکسورا";
-export const CATALOG_PAGE_SIZE = 8;
+export const CATALOG_PAGE_SIZE = 6;
 const digits = new Intl.NumberFormat("fa-IR", { useGrouping: false });
 
 export const countFa = n => digits.format(n);

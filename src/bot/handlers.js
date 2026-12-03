@@ -3,10 +3,12 @@ import { resolveAppMode } from "../core/mode.js";
 import { SANDBOX_PRODUCTS, createSandboxOrder, createSandboxDelivery } from "../core/sandbox.js";
 import { createPagluClient } from "../integrations/paglu.js";
 import { reserveSupplierSlot } from "../integrations/supplier-rate-limit.js";
-import { answerCallbackQuery, getChatMember, getMe, sendMessage, sendWelcomePhoto } from "../integrations/telegram.js";
+import { answerCallbackQuery, getChatMember, getMe, sendMessage, sendWelcomePhoto, sendCatalogWidget } from "../integrations/telegram.js";
 import { adminMenuMarkup, mainMenuMarkup, productDetailsMarkup, productListMarkup } from "./keyboards.js";
 
 import { BRAND, CATALOG_PAGE_SIZE, countFa, previewDeliveryNotice, summarizeOrders, welcomeText } from "./brand.js";
+
+import { catalogOrder, plainText, priceView, stockInfo, visualCatalog } from "./catalog-view.js";
 
 const CHANNEL = (env) => env.TELEGRAM_CHANNEL_ID || "@EXORA6";
 const nowIso = () => new Date().toISOString();
@@ -190,25 +192,14 @@ async function findProduct(env, serviceId) {
   return row ? productRowToObject(row) : null;
 }
 
-function stockLabel(product) {
-  if (product.stock_fresh === false) {
-    return product.available_stock === 0
-      ? "موجود نیست (آخرین موجودی ثبت‌شده؛ نیازمند به‌روزرسانی)"
-      : "موجودی به‌روزرسانی نشده";
-  }
-  if (product.available_stock === null || product.available_stock === undefined) return "وضعیت موجودی نامشخص";
-  return Number(product.available_stock) > 0
-    ? `موجود: ${product.available_stock}`
-    : "موجود نیست";
-}
 
-function productMessage(product) {
+function productMessage(product, price) {
   const sections = [
     `[product] ${product.name}`,
     product.category ? `دسته‌بندی: ${product.category}` : null,
     product.duration ? `📅 مدت: ${product.duration}` : null,
-    product.manual_price_text ? `💳 قیمت: ${product.manual_price_text} ${product.manual_currency || ""}`.trim() : null,
-    `📦 وضعیت موجودی: ${stockLabel(product)}`,
+    price ? `💳 قیمت: ${price.label}` : "💳 قیمت فروش هنوز ثبت نشده",
+    `📦 وضعیت موجودی: ${stockInfo(product).detail}`,
     product.short_description,
     product.description ? `\n📝 توضیحات\n${product.description}` : null,
     product.specifications ? `\n✨ مشخصات\n${product.specifications}` : null,
@@ -242,41 +233,51 @@ async function showWelcome(env, chatId) {
   return sendMessage(env, chatId, text, { reply_markup: mainMenuMarkup });
 }
 
-async function showProducts(env, chatId, requestedPage = 0) {
+async function showProducts(env, chatId, requestedPage = 0, { allowVisual = false, visual = false } = {}) {
   try {
-    const products = await listProducts(env);
+    const products = catalogOrder(await listProducts(env));
     if (!products.length) {
       return await sendMessage(env, chatId, "فعلاً محصولی برای نمایش دریافت نشد.", { reply_markup: mainMenuMarkup });
     }
+    const mode = resolveAppMode(env);
+    const margin = mode === "sandbox" ? Number(await getSetting(env.DB, "margin_bps", "2000")) : 0;
     const pageCount = Math.ceil(products.length / CATALOG_PAGE_SIZE);
     const page = Math.max(0, Math.min(requestedPage, pageCount - 1));
     const offset = page * CATALOG_PAGE_SIZE;
-    const visible = products.slice(offset, offset + CATALOG_PAGE_SIZE);
-    const lines = visible.map((product, index) => {
-      const featured = product.featured ? " [sparkle]" : "";
-      return `${countFa(offset + index + 1)}. ${String(product.name).slice(0, 110)}${featured}\n   └─ ${stockLabel(product)}`;
+    const visible = products.slice(offset, offset + CATALOG_PAGE_SIZE)
+      .map(product => ({ ...product, price: priceView(product, mode, margin) }));
+    if (visual && allowVisual) {
+      try {
+        return await sendCatalogWidget(
+          env, chatId, visualCatalog(visible, { page, pageCount, mode }),
+          "✦ برای دیدن جزئیات، دکمهٔ محصول را بزن.",
+          productListMarkup(visible, { page, pageCount, allowVisual: true, visual: true })
+        );
+      } catch {
+        console.warn("nexora_catalog_widget_unavailable");
+      }
+    }
+    const lines = visible.map(product => {
+      const status = stockInfo(product);
+      return `${status.marker} ${plainText(product.name, 95)}${product.featured ? " [sparkle]" : ""}\n   └─ ${status.detail}${product.price ? `  |  ${product.price.label}` : ""}`;
     });
-    const featured = page === 0 ? products.filter(p => p.featured).slice(0, 3) : [];
+    const featured = page === 0 ? products.filter(p => p.featured && stockInfo(p).key === "available").slice(0, 3) : [];
     const offers = featured.length ? [
       "", "[sparkle] پیشنهاد ویژه",
-      ...featured.map(p => `• ${String(p.name).slice(0, 80)}${p.featured_text ? ` | ${String(p.featured_text).slice(0, 110)}` : ""}`)
+      ...featured.map(p => `• ${plainText(p.name, 80)}${p.featured_text ? ` | ${plainText(p.featured_text, 95)}` : ""}`)
     ] : [];
     const message = [
       `[brand] ${BRAND}`,
       "[product] کاتالوگ | موجودی و جزئیات",
-      ...(resolveAppMode(env) === "sandbox" ? ["🧪 نسخهٔ آزمایشی | سفارش‌ها واقعی نیستند."] : []),
+      ...(mode === "sandbox" ? ["🧪 نسخهٔ آزمایشی | هیچ پرداختی واقعی نیست."] : []),
       `صفحهٔ ${countFa(page + 1)} از ${countFa(pageCount)}`,
       "", lines.join("\n\n"), ...offers, "", "برای دیدن شرایط و شروع خرید، محصول را انتخاب کن."
     ].join("\n");
     return await sendMessage(env, chatId, message, {
-      reply_markup: productListMarkup(visible, { page, pageCount })
+      reply_markup: productListMarkup(visible, { page, pageCount, allowVisual })
     });
   } catch {
-    return sendMessage(
-      env, chatId,
-      "فعلاً کاتالوگ در دسترس نیست. موجودی یا قیمت حدسی نمایش داده نمی‌شود.",
-      { reply_markup: mainMenuMarkup }
-    );
+    return sendMessage(env, chatId, "فعلاً کاتالوگ در دسترس نیست. موجودی یا قیمت حدسی نمایش داده نمی‌شود.", { reply_markup: mainMenuMarkup });
   }
 }
 
@@ -286,11 +287,13 @@ async function showProduct(env, chatId, serviceId) {
     await sendMessage(env, chatId, "این محصول در فهرست فعلی پیدا نشد.");
     return;
   }
-  const canBuy = product.stock_fresh !== false && Number(product.available_stock) > 0;
+  const mode = resolveAppMode(env);
+  const margin = mode === "sandbox" ? Number(await getSetting(env.DB, "margin_bps", "2000")) : 0;
+  const canBuy = stockInfo(product).key === "available";
   await sendMessage(
     env,
     chatId,
-    productMessage(product),
+    productMessage(product, priceView(product, mode, margin)),
     { reply_markup: productDetailsMarkup(serviceId, canBuy ? product.available_stock : 0) }
   );
 }
@@ -625,8 +628,10 @@ async function handleCallback(env, query) {
   const userId = query.from?.id;
   await answerCallbackQuery(env, query.id).catch(() => {});
 
-  if (data === "products:back") return showProducts(env, chatId);
-  if (/^catalog:[0-9]{1,6}$/.test(data)) return showProducts(env, chatId, Number(data.slice(8)));
+  const allowVisual = query.message?.chat?.type === "private";
+  if (data === "products:back") return showProducts(env, chatId, 0, { allowVisual });
+  if (/^catalog:visual:[0-9]{1,6}$/.test(data)) return showProducts(env, chatId, Number(data.slice(15)), { allowVisual, visual: true });
+  if (/^catalog:[0-9]{1,6}$/.test(data)) return showProducts(env, chatId, Number(data.slice(8)), { allowVisual });
 
   if (data.startsWith("product:")) {
     return showProduct(env, chatId, data.slice("product:".length));
@@ -791,7 +796,7 @@ async function handleMessage(env, message) {
     }
   }
 
-  if (text === "🛒 خرید محصول") return showProducts(env, chatId);
+  if (text === "🛒 خرید محصول") return showProducts(env, chatId, 0, { allowVisual: message.chat.type === "private" });
 
   if (text === "💰 کیف پول من") {
     const row = await env.DB.prepare(

@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { handleUpdate } from "../src/bot/handlers.js";
+import { deflateSync } from "node:zlib";
+import { visualCatalog, stockInfo, priceView } from "../src/bot/catalog-view.js";
 
 function testDB(t) {
   const sql = new DatabaseSync(":memory:");
@@ -62,7 +64,7 @@ test("welcome sends the original logo and falls back to the same branded menu if
   assert.equal(sent[0].keyboard[0][0].style, "danger");
 });
 
-test("catalog uses eight products per page and keeps out-of-stock products visible", async t => {
+test("catalog uses six products per page, prioritizes availability and keeps sold-out products visible", async t => {
   const DB = testDB(t);
   for (let i = 0; i < 13; i++) {
     await DB.prepare(`INSERT INTO products(service_id, name, source, environment, visible, sort_order, manual_stock)
@@ -78,12 +80,70 @@ test("catalog uses eight products per page and keeps out-of-stock products visib
   const from = { id: 1 }; const chat = { id: 1, type: "private" };
   await handleUpdate(env, { message: { from, chat, text: "🛒 خرید محصول" } });
   const [first] = sent;
-  assert.match(first.text, /صفحهٔ ۱ از ۲/);
+  assert.match(first.text, /صفحهٔ ۱ از ۳/);
   assert.match(first.text, /موجود نیست/);
   assert.ok(first.text.length < 4096);
-  assert.equal(first.reply_markup.inline_keyboard.length, 9);
+  assert.equal(first.reply_markup.inline_keyboard.length, 8);
   await handleUpdate(env, { callback_query: { from, message: { chat }, id: "c", data: "catalog:1" } });
   const page2 = sent.at(-1);
-  assert.match(page2.text, /صفحهٔ ۲ از ۲/);
-  assert.deepEqual(page2.reply_markup.inline_keyboard.at(-1).map(b => b.callback_data), ["catalog:0"]);
+  assert.match(page2.text, /صفحهٔ ۲ از ۳/);
+  assert.deepEqual(page2.reply_markup.inline_keyboard.at(-2).map(b => b.callback_data), ["catalog:0", "catalog:2"]);
+  const items = first.reply_markup.inline_keyboard;
+  assert.equal(items[0][0].style, "success");
+  assert.match(items[0][0].text, /۱۲۵ تست/);
+  assert.equal(items[1][0].style, "danger");
+  assert.match(items[1][0].text, /موجود نیست/);
+});
+
+test("managed catalog never treats stale or unknown stock as available or exposes supplier cost", () => {
+  assert.equal(stockInfo({ available_stock: 3, stock_fresh: false }).key, "pending");
+  assert.equal(stockInfo({ available_stock: null }).key, "pending");
+  assert.equal(stockInfo({ available_stock: 0 }).key, "unavailable");
+  assert.equal(priceView({ prices: { cryptoPrice: 5 }, test_cost_minor: 100 }, "live", 2000), null);
+  assert.equal(priceView({ manual_price_text: "900" }, "live", 2000), null);
+  assert.match(priceView({ manual_price_text: "۹۰۰", manual_currency: "تومان" }, "live", 2000).label, /۹۰۰ تومان/);
+});
+
+test("private catalog widget uses neutral renderable HTML, native navigation and safe fallback", async t => {
+  const DB = testDB(t);
+  const sent = [];
+  let reject = false;
+  t.mock.method(globalThis, "fetch", async (url, opts) => {
+    const endpoint = new URL(url);
+    assert.equal(endpoint.hostname, "api.telegram.org");
+    const method = endpoint.pathname.split("/").at(-1);
+    sent.push({ method, payload: JSON.parse(opts.body) });
+    return method === "sendWidget" && reject
+      ? Response.json({ ok: false, description: "method unavailable" }, { status: 400 })
+      : Response.json({ ok: true, result: {} });
+  });
+  const env = { DB, APP_MODE: "sandbox", TELEGRAM_BOT_TOKEN: "mock" };
+  const button = type => handleUpdate(env, { callback_query: { from: { id: 1 }, message: { chat: { id: 1, type } }, id: "c", data: "catalog:visual:0" } });
+  await button("private");
+  const payload = sent.at(-1).payload;
+  assert.equal(sent.at(-1).method, "sendWidget");
+  assert.match(payload.html, /<svg/);
+  assert.match(payload.html, /موجود نیست/);
+  assert.equal(payload.allow_queries, false);
+  assert.ok(payload.reply_markup.inline_keyboard.at(-1)[0].callback_data === "catalog:0");
+  assert.ok(deflateSync(payload.html, { level: 9 }).length <= 4096);
+  reject = true;
+  await button("private");
+  assert.equal(sent.at(-1).method, "sendMessage");
+  await button("supergroup");
+  assert.equal(sent.at(-1).method, "sendMessage");
+  assert.ok(!sent.at(-1).payload.reply_markup.inline_keyboard.flat().some(b => b.callback_data.startsWith("catalog:visual")));
+});
+
+test("visual catalog safely escapes product data and fits the Telegram compression limit", () => {
+  const items = Array.from({ length: 6 }, (_, index) => ({
+    name: '<img src="https://invalid/"> ' + Array.from({ length: 90 }, (_, i) => String.fromCodePoint(0x10200 + i * (index + 1))).join(""),
+    available_stock: 2,
+    price: { label: '<a href="x">تومان</a>' }
+  }));
+  const html = visualCatalog(items, { page: 0, pageCount: 1, mode: "sandbox" });
+  assert.doesNotMatch(html, /<img|<a href/);
+  assert.match(html, /&lt;img/);
+  assert.ok(Buffer.byteLength(html) <= 32768);
+  assert.ok(deflateSync(html, { level: 9 }).length <= 4096);
 });
