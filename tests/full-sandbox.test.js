@@ -319,3 +319,30 @@ test("phase7 readiness is explicit and phase7 admin tools don't leak to nonowner
   sql.exec("DROP TABLE sandbox_delivery_resend");
   assert.equal((await health()).ready,false);
 });
+
+test("sandbox quantity respects stock and membership and freezes subtotal and one coupon",async t=>{
+  const {sql,env,member,seen,message,cb}=fixture(t);
+  env.SANDBOX_PHASE7="YES";
+  await message(1,"/start");
+  const product=await cb(1,"product:DEMO_MUSIC_1M");
+  assert.ok(keys(product).some(b=>b.callback_data==="qty:pick:DEMO_MUSIC_1M"));
+  const picker=await cb(1,"qty:pick:DEMO_MUSIC_1M");
+  assert.ok(keys(picker).some(b=>b.callback_data==="qty:2:DEMO_MUSIC_1M"));
+  assert.match((await cb(1,"qty:10:DEMO_MUSIC_1M")).text,/بیشتر از موجودی/);
+  member("left");
+  const blocked=await cb(1,"qty:2:DEMO_MUSIC_1M");
+  assert.ok(keys(blocked).some(b=>b.callback_data==="qty:2:DEMO_MUSIC_1M"));
+  assert.equal(sql.prepare("SELECT count(*) n FROM orders").get().n,0);
+  member("member");
+  await message(3,"/couponcreate global DEMO_MUSIC_1M 25 30");
+  const coupon=sql.prepare("SELECT code FROM sandbox_coupons").get().code;
+  await message(1,coupon);
+  const prompt=await cb(1,"qty:custom:DEMO_MUSIC_1M");
+  const invoice=await message(1,"۲","private",1,{from:{is_bot:true},message_id:seen.indexOf(prompt)+1,text:prompt.text});
+  assert.match(invoice.text,/قیمت واحد: ۱۲۵/);
+  assert.match(invoice.text,/جمع قبل از تخفیف: ۲۵۰/);
+  assert.match(invoice.text,/۲۲۵ Stars شبیه‌سازی‌شده/);
+  const order=sql.prepare("SELECT quantity,sale_price_minor FROM orders").get();
+  assert.equal(order.quantity,2);
+  assert.equal(order.sale_price_minor,225);
+});
