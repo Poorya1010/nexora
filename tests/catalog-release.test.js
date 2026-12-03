@@ -15,7 +15,7 @@ function testSetup(t,extras={}){
     const x=new URL(u);
     if(x.hostname==="lootpaglu.in"){
       items++;
-      assert.equal(x.pathname,"/api/v1/products");assert.equal(o.method,"GET");assert.equal(o.redirect,"error");
+      assert.equal(x.pathname,"/api/v1/products");assert.equal(o.method,"GET");assert.equal(o.redirect,"manual");
       assert.equal(o.headers["X-API-Key"],env.LIVE_PAGLU_READONLY_API_KEY);
       return Response.json({status:"ok",services:[
         {service_id:"p",name:"One Month [brand] https://untrusted.invalid",available_stock:"1",price:"private-price"},
