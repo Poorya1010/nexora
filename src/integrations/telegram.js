@@ -113,6 +113,13 @@ export async function sendWelcomePhoto(env, chatId, photo, text, markup) {
   return payload.result;
 }
 
+export function sendCatalogWidget(env, chatId, html, caption, markup) {
+  return callTelegram(env, "sendWidget", {
+    chat_id: chatId, html, caption, reply_markup: markup,
+    allow_queries: false, is_shared: false
+  });
+}
+
 export function answerCallbackQuery(env, callbackQueryId, text = "") {
   return callTelegram(env, "answerCallbackQuery", {
     callback_query_id: callbackQueryId,

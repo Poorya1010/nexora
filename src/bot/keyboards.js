@@ -1,3 +1,5 @@
+import { plainText, stockInfo } from "./catalog-view.js";
+
 const styledKey = (text, style) => ({ text, style });
 
 export const MAIN_MENU = [
@@ -13,21 +15,27 @@ export const mainMenuMarkup = {
   is_persistent: true
 };
 
-export function productListMarkup(products, { page = 0, pageCount = 1 } = {}) {
-  const rows = products.map((product) => {
-      const stock = product.available_stock;
-      const marker = stock === null || stock === undefined
-        ? "⚪"
-        : Number(stock) > 0 ? "🟢" : "🔴";
-      return [{
-        text: `${marker} ${product.name}`.slice(0, 60),
-        callback_data: `product:${product.service_id}`
-      }];
-    });
+export function productListMarkup(products, { page = 0, pageCount = 1, allowVisual = false, visual = false } = {}) {
+  const rows = products.flatMap(product => {
+    const id = `product:${product.service_id}`;
+    if (new TextEncoder().encode(id).length > 64) return [];
+    const stock = stockInfo(product);
+    const suffix = ` | ${stock.label}${product.price ? ` | ${product.price.short}` : ""}`;
+    const name = plainText(product.name, Math.max(12, 57 - Array.from(suffix).length));
+    return [[{
+      text: `${stock.marker} ${name}${suffix}`,
+      callback_data: id,
+      ...(stock.style ? { style: stock.style } : {})
+    }]];
+  });
   const nav = [];
-  if (page > 0) nav.push({ text: "‹ قبلی", callback_data: `catalog:${page - 1}` });
-  if (page + 1 < pageCount) nav.push({ text: "بعدی ›", callback_data: `catalog:${page + 1}` });
+  const prefix = visual ? "catalog:visual:" : "catalog:";
+  if (page > 0) nav.push({ text: "‹ قبلی", callback_data: `${prefix}${page - 1}` });
+  if (page + 1 < pageCount) nav.push({ text: "بعدی ›", callback_data: `${prefix}${page + 1}` });
   if (nav.length) rows.push(nav);
+  if (allowVisual) rows.push([visual
+    ? { text: "☰ نمای معمولی", callback_data: `catalog:${page}` }
+    : { text: "✦ نمای تصویری نکسورا", callback_data: `catalog:visual:${page}`, style: "primary" }]);
   return { inline_keyboard: rows };
 }
 
