@@ -22,9 +22,12 @@ export async function connectCatalog(req,e,{cfg,now,fetchImpl,checkSupplier}){
   const prefix="https://api.telegram.org/bot"+e.CATALOG_TELEGRAM_BOT_TOKEN+"/";
   let step="telegram_identity";
   const call=async (method,body={})=>{
-    const r=await fetchImpl(prefix+method,{method:"POST",redirect:"error",signal:AbortSignal.timeout(6000),
+    const r=await fetchImpl(prefix+method,{method:"POST",redirect:"manual",signal:AbortSignal.timeout(6000),
       headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
-    const j=await r.json();
+    // Older Workers reject redirect:"error" before making a request. Manual never follows a redirect.
+    if(r.redirected||(r.status>=300&&r.status<400))throw new Error("redirect_refused");
+    const j=await r.json().catch(()=>null);
+    if(!j&&r.status>=200&&r.status<300)throw new Error("invalid_response");
     if(!r.ok||j?.ok!==true){
       const code=Number(j?.error_code??r.status);
       const kind=code===401?"unauthorized":code===404?"not_found":code===429?"rate_limited":"rejected";
@@ -53,7 +56,7 @@ export async function connectCatalog(req,e,{cfg,now,fetchImpl,checkSupplier}){
     return confirm?.url===HOOK?response(200,"webhook_verified"):response(502,"telegram_set_unconfirmed");
   } catch (error) {
     // All values here are codes we own; do not reflect a provider's body, exception or request URL.
-    const known=["unauthorized","not_found","rate_limited","rejected"];
+    const known=["unauthorized","not_found","rate_limited","rejected","redirect_refused","invalid_response"];
     const kind=known.includes(error?.message)?error.message:error?.name==="TimeoutError"?"timeout":"request_failed";
     return response(502,step+"_"+kind);
   }
