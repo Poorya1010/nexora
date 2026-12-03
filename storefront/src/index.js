@@ -11,7 +11,7 @@ const SID=/^[0-9a-f]{48}$/;
 const COOKIE="__Host-nexora_preview";
 const MODE="storefront_demo";
 const configured=e=>e?.APP_MODE===MODE&&e.PREVIEW_ENABLED==="YES"&&AUTH.test(e.PREVIEW_ADMIN_TOKEN??"")&&Boolean(e.STORE);
-const headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer",
+const headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"same-origin",
 "Content-Security-Policy":"default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
 "Permissions-Policy":"geolocation=(),camera=(),microphone=(),payment=()","X-Robots-Tag":"noindex, nofollow"};
 const html=(b,status=200,h={})=>new Response(b,{status,headers:{...headers,"Content-Type":"text/html; charset=utf-8",...h}});
