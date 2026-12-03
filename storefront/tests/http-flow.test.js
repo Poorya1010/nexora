@@ -32,11 +32,13 @@ test("gates fail closed, customer orders stay private, and CSRF is enforced",asy
  const status=await worker.fetch(new Request(origin+"/health"),{...x.env,PREVIEW_ENABLED:"NO"});
  assert.equal(status.status,503);assert.equal((await status.json()).realSupplierOrders,false);
  const home=await a.get("/");assert.match(home.html,/محیط آزمایشی/);assert.match(home.r.headers.get("set-cookie"),/Secure; HttpOnly; SameSite=Lax/);
+ assert.equal(home.r.headers.get("Referrer-Policy"),"same-origin");
  assert.equal((await a.get("/admin")).r.status,401);
  const path=await create(a);
  assert.equal((await stranger.get(path)).r.status,404);
  assert.equal((await a.post(path+"/receipt",{reference:"DEMO-1234",observedToman:unit},{Origin:"https://another.invalid"})).status,403);
  assert.equal((await a.post(path+"/receipt",{reference:"DEMO-1234",observedToman:unit,nonce:"wrong"})).status,403);
+ assert.equal((await a.post(path+"/receipt",{reference:"DEMO-1234",observedToman:unit},{Origin:"null"})).status,403);
 });
 test("from receipt to deliver exactly once with correct reconciliation and customer confirmation",async()=>{
  const x=setup(),a=x.client(),b=x.client(),admin=x.client(true);
