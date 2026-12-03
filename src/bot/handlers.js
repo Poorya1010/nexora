@@ -530,6 +530,65 @@ async function adminEmojiHelp(env, chatId) {
   );
 }
 
+async function adminTickets(env, chatId, text = "/tickets") {
+  const mode = resolveAppMode(env);
+  const [command, rest = ""] = text.match(/^(\S+)\s*([\s\S]*)$/u)?.slice(1) ?? [];
+  if (command === "/tickets") {
+    const { results = [] } = await env.DB.prepare(
+      "SELECT id, status FROM tickets WHERE environment = ?1 AND status != 'closed' ORDER BY updated_at DESC LIMIT 10"
+    ).bind(mode).all();
+    const lines = results.map(row => `• ${row.id} | ${row.status}`);
+    return sendMessage(env, chatId, [
+      "🎫 ۱۰ تیکت باز اخیر", ...lines,
+      ...(lines.length ? [] : ["تیکت بازی وجود ندارد."]),
+      "", "مشاهده: /ticket ID", "پاسخ: /replyticket ID|متن", "بستن: /closeticket ID"
+    ].join("\n"));
+  }
+
+  const separator = rest.indexOf("|");
+  const ticketId = (separator < 0 ? rest : rest.slice(0, separator)).trim();
+  if (!/^[\da-f-]{36}$/iu.test(ticketId)) return sendMessage(env, chatId, "شناسهٔ تیکت را بررسی کن.");
+  const ticket = await env.DB.prepare(
+    "SELECT id, telegram_id, status FROM tickets WHERE id = ?1 AND environment = ?2"
+  ).bind(ticketId, mode).first();
+  if (!ticket) return sendMessage(env, chatId, "تیکت در این محیط پیدا نشد.");
+  if (command === "/ticket") {
+    const { results = [] } = await env.DB.prepare(
+      "SELECT sender_telegram_id, message_text, telegram_file_id FROM ticket_messages WHERE ticket_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT 5"
+    ).bind(ticket.id).all();
+    const body = results.reverse().map(row => {
+      const sender = String(row.sender_telegram_id) === String(ticket.telegram_id) ? "کاربر" : "پشتیبانی";
+      const excerpt = (row.message_text || "").slice(0, 550);
+      return `${sender}: ${excerpt || "بدون متن"}${row.telegram_file_id ? " [پیوست ثبت شده]" : ""}`;
+    }).join("\n");
+    return sendMessage(env, chatId, `🎫 ${ticket.id} | ${ticket.status}\n\n${body || "هنوز پیامی ثبت نشده."}`);
+  }
+  if (ticket.status === "closed") return sendMessage(env, chatId, "این تیکت بسته است.");
+  if (command === "/closeticket") {
+    await env.DB.prepare(
+      "UPDATE tickets SET status = 'closed', updated_at = ?1 WHERE id = ?2 AND environment = ?3"
+    ).bind(nowIso(), ticket.id, mode).run();
+    return sendMessage(env, chatId, "تیکت بسته شد.");
+  }
+
+  const reply = separator < 0 ? "" : rest.slice(separator + 1).trim();
+  if (!reply || reply.length > 2000) return sendMessage(env, chatId, "متن پاسخ باید ۱ تا ۲۰۰۰ نویسه باشد.");
+  try {
+    await sendMessage(env, ticket.telegram_id, `🎫 پاسخ پشتیبانی نکسورا\nتیکت: ${ticket.id}\n\n${reply}`);
+  } catch {
+    return sendMessage(env, chatId, "پاسخ نرسید؛ وضعیت تیکت تغییر نکرد.");
+  }
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO ticket_messages(id, ticket_id, sender_telegram_id, message_text) VALUES (?1, ?2, ?3, ?4)"
+    ).bind(newId(), ticket.id, String(env.ADMIN_TELEGRAM_ID), reply),
+    env.DB.prepare(
+      "UPDATE tickets SET status = 'waiting_user', updated_at = ?1 WHERE id = ?2 AND environment = ?3 AND status != 'closed'"
+    ).bind(nowIso(), ticket.id, mode)
+  ]);
+  return sendMessage(env, chatId, "پاسخ برای کاربر ارسال و در تیکت ثبت شد.");
+}
+
 async function handleCallback(env, query) {
   const data = String(query.data || "");
   const chatId = query.message?.chat?.id;
@@ -569,9 +628,19 @@ async function handleCallback(env, query) {
     return sendMessage(env, chatId, `✅ پرداخت و تحویل شبیه‌سازی شد.\n\nکدهای آزمایشی:\n${delivery.join("\n")}\n\nاین کدها واقعی نیستند.`);
   }
 
+  if (data === "admin:tickets") {
+    if (query.message?.chat?.type !== "private" || String(userId) !== String(env.ADMIN_TELEGRAM_ID || "")) return;
+    return adminTickets(env, chatId);
+  }
+
   if (data === "admin:products" || data === "admin:manualorder" || data === "admin:emoji") {
     if (String(userId) !== String(env.ADMIN_TELEGRAM_ID || "")) return sendMessage(env, chatId, "دسترسی غیرمجاز.");
-    if (data === "admin:products") return adminProductHelp(env, chatId);
+    if (data === "admin:tickets") {
+    if (query.message?.chat?.type !== "private" || String(userId) !== String(env.ADMIN_TELEGRAM_ID || "")) return;
+    return adminTickets(env, chatId);
+  }
+
+  if (data === "admin:products") return adminProductHelp(env, chatId);
     if (data === "admin:manualorder") return sendMessage(env, chatId, "برای ثبت سفارش دستی:\n/manualorder TELEGRAM_ID|عنوان سفارش|مبلغ|ارز|یادداشت اختیاری\n\nبرای تحویل:\n/deliverorder ORDER_ID|متن تحویل");
     return adminEmojiHelp(env, chatId);
   }
@@ -613,6 +682,13 @@ async function handleMessage(env, message) {
       return sendMessage(env, chatId, "دسترسی غیرمجاز.");
     }
     return sendMessage(env, chatId, "پنل مدیریت NEXORA", { reply_markup: adminMenuMarkup });
+  }
+
+  if (/^\/(tickets|ticket|replyticket|closeticket)(?:\s|$)/u.test(text)) {
+    if (message.chat.type !== "private" || userId !== String(env.ADMIN_TELEGRAM_ID || "")) {
+      return sendMessage(env, chatId, "مدیریت تیکت فقط در گفت‌وگوی خصوصی مدیر در دسترس است.");
+    }
+    return adminTickets(env, chatId, text);
   }
 
   if (text === "/producthelp") {
@@ -698,7 +774,12 @@ async function handleMessage(env, message) {
     return sendMessage(env, chatId, body, { reply_markup: mainMenuMarkup });
   }
 
-  if (text === "🎫 پشتیبانی") {
+  if (text === "🎫 پشتیبانی" || text === "/paysupport") {
+    if (message.chat.type !== "private") return sendMessage(env, chatId, "برای پشتیبانی در گفت‌وگوی خصوصی ربات پیام بده.");
+    const existing = await env.DB.prepare(
+      "SELECT id FROM tickets WHERE telegram_id = ?1 AND environment = ?2 AND status != 'closed' ORDER BY updated_at DESC LIMIT 1"
+    ).bind(userId, resolveAppMode(env)).first();
+    if (existing) return sendMessage(env, chatId, `تیکت باز شما: ${existing.id}\nپیامت را همین‌جا بفرست.`, { reply_markup: mainMenuMarkup });
     const ticketId = newId();
     await env.DB.prepare(
       "INSERT INTO tickets(id, telegram_id, subject, status, environment) VALUES (?1, ?2, 'درخواست پشتیبانی', 'open', ?3)"
@@ -733,7 +814,7 @@ async function handleMessage(env, message) {
      ORDER BY updated_at DESC LIMIT 1`
   ).bind(userId, resolveAppMode(env)).first();
 
-  if (openTicket && (message.text || message.photo || message.document)) {
+  if (message.chat.type === "private" && openTicket && (message.text || message.photo || message.document)) {
     await env.DB.prepare(
       `INSERT INTO ticket_messages(id, ticket_id, sender_telegram_id, message_text, telegram_file_id)
        VALUES (?1, ?2, ?3, ?4, ?5)`

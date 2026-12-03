@@ -82,17 +82,15 @@ export default {
         telegram_bot_token_configured: hasRuntimeSecret(env.TELEGRAM_BOT_TOKEN),
         admin_telegram_id_configured: hasRuntimeSecret(String(env.ADMIN_TELEGRAM_ID || "")),
         paglu_api_key_configured: hasRuntimeSecret(env.PAGLU_API_KEY),
-        webhook_secret_configured: mode === "sandbox"
-          ? "not_required_in_sandbox"
-          : hasRuntimeSecret(env.TELEGRAM_WEBHOOK_SECRET)
+        webhook_secret_configured: isWebhookAuthorized(env, env.TELEGRAM_WEBHOOK_SECRET)
       };
       const ready = checks.database_binding && checks.database_reachable &&
         checks.core_schema_ready && checks.catalog_schema_ready && checks.telegram_bot_token_configured &&
-        (mode === "sandbox" || checks.webhook_secret_configured === true);
+        checks.webhook_secret_configured;
       const missing = Object.entries(checks)
         .filter(([key, value]) => ["database_binding", "database_reachable", "core_schema_ready", "catalog_schema_ready", "telegram_bot_token_configured"].includes(key) && value !== true)
         .map(([key]) => key);
-      if (mode === "live" && checks.webhook_secret_configured !== true) missing.push("webhook_secret_configured");
+      if (!checks.webhook_secret_configured) missing.push("webhook_secret_configured");
 
       return json({
         ok: true,

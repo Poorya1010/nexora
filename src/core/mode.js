@@ -13,11 +13,9 @@ export function getEnvironmentLabel(env = {}) {
   return resolveAppMode(env) === "sandbox" ? "محیط آزمایشی" : "محیط عملیاتی";
 }
 
-/**
- * Sandbox webhook authentication is intentionally disabled to simplify
- * first-time testing. Live mode MUST use Telegram's webhook secret header.
- */
+// Authenticate Telegram webhooks in both sandbox and live.
 export function isWebhookAuthorized(env = {}, suppliedSecret = null) {
-  if (resolveAppMode(env) === "sandbox") return true;
-  return Boolean(env.TELEGRAM_WEBHOOK_SECRET && suppliedSecret === env.TELEGRAM_WEBHOOK_SECRET);
+  const expected = env.TELEGRAM_WEBHOOK_SECRET;
+  return typeof expected === "string" &&
+    /^[A-Za-z0-9_-]{1,256}$/.test(expected) && suppliedSecret === expected;
 }

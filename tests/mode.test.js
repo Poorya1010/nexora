@@ -12,9 +12,13 @@ test("live mode is blocked unless explicit approval secret is present", () => {
   assert.equal(assertLiveModeApproved({ APP_MODE: "live", LIVE_MODE_APPROVED: "YES" }), true);
 });
 
-test("sandbox webhook does not require a webhook secret", () => {
-  assert.equal(isWebhookAuthorized({ APP_MODE: "sandbox" }, null), true);
-  assert.equal(isWebhookAuthorized({ APP_MODE: "sandbox" }, "anything"), true);
+test("sandbox webhook requires the configured secret", () => {
+  const env = { APP_MODE: "sandbox", TELEGRAM_WEBHOOK_SECRET: "secret-123" };
+  assert.equal(isWebhookAuthorized(env, "secret-123"), true);
+  assert.equal(isWebhookAuthorized(env, null), false);
+  assert.equal(isWebhookAuthorized(env, "wrong"), false);
+  assert.equal(isWebhookAuthorized({ APP_MODE: "sandbox" }, null), false);
+  assert.equal(isWebhookAuthorized({ TELEGRAM_WEBHOOK_SECRET: " " }, " "), false);
 });
 
 test("live webhook still requires the configured secret", () => {

@@ -39,6 +39,7 @@ export const adminMenuMarkup = {
   inline_keyboard: [
     [{ text: "📊 وضعیت سیستم", callback_data: "admin:status" }],
     [{ text: "💹 تغییر حاشیه سود", callback_data: "admin:margin" }],
+    [{ text: "🎫 تیکت‌های پشتیبانی", callback_data: "admin:tickets" }],
     [{ text: "🧩 مدیریت محصولات", callback_data: "admin:products" }],
     [{ text: "🧾 ثبت سفارش دستی", callback_data: "admin:manualorder" }],
     [{ text: "✨ تنظیم ایموجی‌های ویژه", callback_data: "admin:emoji" }],

@@ -35,7 +35,8 @@ test("health endpoint reports ready when core runtime bindings and schema exist"
       APP_MODE: "sandbox",
       DB: dbWithCoreSchema(),
       TELEGRAM_BOT_TOKEN: "test-token",
-      ADMIN_TELEGRAM_ID: "123456"
+      ADMIN_TELEGRAM_ID: "123456",
+      TELEGRAM_WEBHOOK_SECRET: "test-secret"
     }
   );
   const body = await response.json();
@@ -44,7 +45,7 @@ test("health endpoint reports ready when core runtime bindings and schema exist"
   assert.equal(body.checks.database_reachable, true);
   assert.equal(body.checks.core_schema_ready, true);
   assert.equal(body.checks.catalog_schema_ready, true);
-  assert.equal(body.checks.webhook_secret_configured, "not_required_in_sandbox");
+  assert.equal(body.checks.webhook_secret_configured, true);
 });
 
 test("health endpoint reports an unreachable or unbound database", async () => {
@@ -77,4 +78,14 @@ test("health endpoint reports when the catalog migration has not been applied", 
   assert.equal(body.checks.core_schema_ready, true);
   assert.equal(body.checks.catalog_schema_ready, false);
   assert.ok(body.missing.includes("catalog_schema_ready"));
+});
+
+
+test("sandbox with a token but no webhook secret is not ready", async () => {
+  const res = await worker.fetch(new Request("https://nexora.example/health"), {
+    APP_MODE: "sandbox", DB: dbWithCoreSchema(), TELEGRAM_BOT_TOKEN: "test-token"
+  });
+  const body = await res.json();
+  assert.equal(body.ready, false);
+  assert.ok(body.missing.includes("webhook_secret_configured"));
 });
