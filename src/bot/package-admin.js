@@ -50,6 +50,8 @@ export async function showPackageAdmin(env, chatId, who, section, deps) {
   if (!isOwner && !["home", "csv"].includes(section)) return true;
   if (section === "home" || section === "csv") {
     const s = await readSummary(env);
+    const rehearsal=env.CATALOG_PREVIEW_SINGLE_OWNER==="YES";
+    const transfers=rehearsal?await env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(status='fulfilled_mock'),0) AS delivered FROM sandbox_transfer_orders WHERE telegram_id=?1").bind(String(who)).first():null;
     if (section === "csv") {
       const col = ["products","orders","pending","tickets","notices","paid_count","paid_xtr","refunded_xtr","cost_irr","sale_irr"];
       await sendReportDocument(env, chatId, col.join(",") + "\n" + col.map(k => Number(s[k]) || 0).join(",") + "\n");
@@ -68,6 +70,12 @@ export async function showPackageAdmin(env, chatId, who, section, deps) {
       [cell("🛠 فرم‌های مدیریت","p7f:home"),cell("🎟 کوپن‌ها","cp:admin")],
       [cell("💰 برداشت‌های آزمایشی","w:admin"),cell("📣 اعلان‌های گروه","pkgadm:announcements")]
     );
+    if(rehearsal){
+      await sendMessage(env,chatId,[ "✦ نکسورا | مدیریت آزمایشی خصوصی", "🧾 فاکتور تومانی نمونه: "+countFa(transfers?.n??0)+" | تحویل نمونه: "+countFa(transfers?.delivered??0),
+        "🎫 تیکت باز: "+countFa(s.tickets)+" | 📦 محصول دستی: "+countFa(s.products),
+        "هیچ پول، تسویه یا سفارشی واقعی نیست." ].join("\n\n"),{reply_markup:{inline_keyboard:rows}});
+      return true;
+    }
     await sendMessage(env,chatId, `✦ نکسورا | مدیریت آزمایشی\n\n🧾 سفارش: ${countFa(s.orders)} | در انتظار: ${countFa(s.pending)}\n🎫 تیکت باز: ${countFa(s.tickets)}\n⭐ پرداخت تأییدشده: ${countFa(s.paid_xtr)} | برگشتی: ${countFa(s.refunded_xtr)}\n📦 محصول دستی: ${countFa(s.products)}\nسود تخمینی نمونه: ${countFa(s.sale_irr-s.cost_irr)} ریال آزمایشی\n\nهیچ مبلغی واقعی نیست.`,{reply_markup:{inline_keyboard:rows}});
     return true;
   }

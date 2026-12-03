@@ -1,5 +1,5 @@
 import { resolveAppMode } from "../core/mode.js";
-import { sendMessage } from "../integrations/telegram.js";
+import { sendMessage,assertTelegramPrivateRecipient } from "../integrations/telegram.js";
 
 const subjects = {
   general: "درخواست پشتیبانی",
@@ -146,6 +146,7 @@ async function sendAttachment(env, chat, messageId) {
   const method = type === "photo" ? "sendPhoto" : "sendDocument";
   // Reuse Telegram's file handle without downloading, logging or disclosing it.
   try {
+    assertTelegramPrivateRecipient(env,method,chat.id);
     const response = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/" + method, {
       method: "POST",
       headers: { "content-type": "application/json" },

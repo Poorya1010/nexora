@@ -56,7 +56,24 @@ export async function applyPremiumEmojiTokens(env, text) {
   return { text: output, entities };
 }
 
+// A single-owner catalog rehearsal must never send to another chat or
+// expose an accidental payment/Paglu/group action through this transport.
+const pinnedMethods=new Set(["sendMessage","sendPhoto","sendDocument","sendWidget","answerCallbackQuery","getMe"]);
+export function assertTelegramPrivateRecipient(env, method, chatId){
+  if(env.TELEGRAM_PRIVATE_RECIPIENT===undefined)return;
+  const owner=env.TELEGRAM_PRIVATE_RECIPIENT;
+  if(typeof owner!=="string"||!(/^[1-9]\d{0,15}$/).test(owner)||!pinnedMethods.has(method)||
+    (!["answerCallbackQuery","getMe"].includes(method)&&String(chatId)!==owner))throw new Error("TELEGRAM_PREVIEW_RECIPIENT_BLOCKED");
+}
+function protectPreview(env, body){
+  if(env.TELEGRAM_PRIVATE_RECIPIENT===undefined)return body;
+  const key=body.reply_markup;
+  if(!Array.isArray(key?.keyboard))return {...body,protect_content:true};
+  const keyboard=key.keyboard.map(row=>row.filter(b=>!["🔑 API من","📢 عضویت در کانال"].includes(b.text))).filter(row=>row.length);
+  return {...body,protect_content:true,reply_markup:{...key,keyboard:[...keyboard,[{text:"⚙️ مدیریت آزمایشی"},{text:"خروج از تست"}]]}};
+}
 async function callTelegram(env, method, body) {
+  assertTelegramPrivateRecipient(env,method,body?.chat_id);
   if (!env.TELEGRAM_BOT_TOKEN) throw new Error("TELEGRAM_BOT_TOKEN_MISSING");
 
   const response = await fetch(
@@ -79,7 +96,7 @@ async function callTelegram(env, method, body) {
 
 export async function sendMessage(env, chatId, text, extra = {}) {
   const { text: renderedText, entities } = await applyPremiumEmojiTokens(env, text);
-  const body = { chat_id: chatId, text: renderedText, ...extra };
+  const body = protectPreview(env,{ chat_id: chatId, text: renderedText, ...extra });
   if (entities.length && !body.entities) body.entities = entities;
   try {
     return await callTelegram(env, "sendMessage", body);
@@ -108,14 +125,16 @@ export function sendShareableCatalogPhoto(env, chatId, photo, text, markup) {
 }
 
 export async function sendWelcomePhoto(env, chatId, photo, text, markup, options = {}) {
+  assertTelegramPrivateRecipient(env,"sendPhoto",chatId);
   if (!env.TELEGRAM_BOT_TOKEN) throw new Error("TELEGRAM_BOT_TOKEN_MISSING");
   const render = await applyPremiumEmojiTokens(env, text);
   const form = new FormData();
   form.set("chat_id", String(chatId));
   form.set("photo", photo, "nexora-logo.png");
   form.set("caption", render.text);
-  if (markup) form.set("reply_markup", JSON.stringify(markup));
-  if (options.explicitlyShareable === true) form.set("protect_content", "false");
+  if (markup) form.set("reply_markup", JSON.stringify(protectPreview(env,{reply_markup:markup}).reply_markup));
+  if (env.TELEGRAM_PRIVATE_RECIPIENT!==undefined) form.set("protect_content","true");
+  else if (options.explicitlyShareable === true) form.set("protect_content", "false");
   if (render.entities.length) form.set("caption_entities", JSON.stringify(render.entities));
   const result = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendPhoto`, {
     method: "POST",
@@ -152,11 +171,13 @@ export function getMe(env) {
 }
 
 export async function sendReportDocument(env, chatId, csv) {
+  assertTelegramPrivateRecipient(env,"sendDocument",chatId);
   if (!env.TELEGRAM_BOT_TOKEN) throw new Error("TELEGRAM_BOT_TOKEN_MISSING");
   const form = new FormData();
   form.set("chat_id", String(chatId));
   form.set("document", new Blob([csv], { type: "text/csv" }), "nexora-sandbox-summary.csv");
   form.set("caption", "نکسورا | گزارش آماری آزمایشی، بدون اطلاعات مشتری");
+  if(env.TELEGRAM_PRIVATE_RECIPIENT!==undefined)form.set("protect_content","true");
   const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendDocument`, { method: "POST", body: form });
   const result = await response.json().catch(() => null);
   if (!response.ok || !result?.ok) throw new Error("TELEGRAM_REPORT_FAILED");

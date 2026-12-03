@@ -7,4 +7,5 @@ keep_vars = true
 [vars]
 APP_MODE = "catalog"
 # Requires explicit runtime approval plus separate catalog credentials.
-# No D1, production payments, supplier ordering, or sandbox bindings.
+# Public catalog needs no D1. A separate opt-in private preview can use CATALOG_PREVIEW_DB.
+# Production payments and supplier ordering are never enabled in this Worker.
