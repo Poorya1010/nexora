@@ -1,4 +1,4 @@
-import { sendMessage } from "../integrations/telegram.js";
+import { sendMessage, sendProtectedMessage } from "../integrations/telegram.js";
 import { createSandboxDelivery } from "../core/sandbox.js";
 
 const ORDER_ID=/^(?:stars_|sandbox_|manual_)[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -53,7 +53,7 @@ export async function sendTrackedReceipt(env,chatId,order,text,markup,codes){
   let reply_markup=markup;
   if(tracking)reply_markup={...markup,inline_keyboard:[...(markup?.inline_keyboard??[]),[sandboxDeliveryAckButton(order)]]};
   let result;
-  try { result=await sendMessage(env,chatId,text,{reply_markup}); }
+  try { result=await (codes?.length ? sendProtectedMessage : sendMessage)(env,chatId,text,{reply_markup}); }
   catch(e) {
     if(tracking)await record(env,order,Number.isInteger(e?.status)&&e.status>=400&&e.status<500?"failed":"unknown",new Date().toISOString()).catch(()=>{});
     throw e;

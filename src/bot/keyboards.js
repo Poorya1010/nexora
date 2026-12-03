@@ -35,7 +35,7 @@ export function productListMarkup(products, { page = 0, pageCount = 1, allowVisu
   if (nav.length) rows.push(nav);
   if (allowVisual) rows.push([visual
     ? { text: "☰ نمای معمولی", callback_data: `catalog:${page}` }
-    : { text: "✦ نمای تصویری نکسورا", callback_data: `catalog:visual:${page}`, style: "primary" }]);
+    : { text: "🖼 نمای تصویری قابل‌فوروارد", callback_data: `catalog:visual:${page}`, style: "primary" }]);
   return { inline_keyboard: rows };
 }
 

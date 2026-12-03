@@ -95,14 +95,27 @@ export async function sendMessage(env, chatId, text, extra = {}) {
   }
 }
 
-export async function sendWelcomePhoto(env, chatId, photo, text, markup) {
+// Do not pass account, order or operator data to the intentionally public
+// storefront transport. Sensitive callers must opt into protected delivery.
+export function sendProtectedMessage(env, chatId, text, extra = {}) {
+  const { chat_id: _recipient, text: _body, ...options } = extra;
+  return sendMessage(env, chatId, text, { ...options, protect_content: true });
+}
+
+// Telegram protects production widgets; use a native photo for the shareable catalog.
+export function sendShareableCatalogPhoto(env, chatId, photo, text, markup) {
+  return sendWelcomePhoto(env, chatId, photo, text, markup, { explicitlyShareable: true });
+}
+
+export async function sendWelcomePhoto(env, chatId, photo, text, markup, options = {}) {
   if (!env.TELEGRAM_BOT_TOKEN) throw new Error("TELEGRAM_BOT_TOKEN_MISSING");
   const render = await applyPremiumEmojiTokens(env, text);
   const form = new FormData();
   form.set("chat_id", String(chatId));
   form.set("photo", photo, "nexora-logo.png");
   form.set("caption", render.text);
-  form.set("reply_markup", JSON.stringify(markup));
+  if (markup) form.set("reply_markup", JSON.stringify(markup));
+  if (options.explicitlyShareable === true) form.set("protect_content", "false");
   if (render.entities.length) form.set("caption_entities", JSON.stringify(render.entities));
   const result = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendPhoto`, {
     method: "POST",

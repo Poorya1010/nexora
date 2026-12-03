@@ -13,12 +13,12 @@ import { resolveAppMode } from "../core/mode.js";
 import { SANDBOX_PRODUCTS, createSandboxOrder, createSandboxDelivery } from "../core/sandbox.js";
 import { createPagluClient } from "../integrations/paglu.js";
 import { reserveSupplierSlot } from "../integrations/supplier-rate-limit.js";
-import { answerCallbackQuery, getChatMember, getMe, sendMessage, sendWelcomePhoto, sendCatalogWidget } from "../integrations/telegram.js";
+import { answerCallbackQuery, getChatMember, getMe, sendMessage, sendWelcomePhoto, sendShareableCatalogPhoto } from "../integrations/telegram.js";
 import { adminMenuMarkup, sandboxAdminMenuMarkup, mainMenuMarkup, productDetailsMarkup, productListMarkup } from "./keyboards.js";
 
 import { BRAND, CATALOG_PAGE_SIZE, countFa, previewDeliveryNotice, sandboxReceipt, summarizeOrders, welcomeText } from "./brand.js";
 
-import { catalogOrder, plainText, priceView, stockInfo, visualCatalog } from "./catalog-view.js";
+import { catalogOrder, plainText, priceView, stockInfo } from "./catalog-view.js";
 
 import { fullSandbox, packageAdminCommand, showPackageAdmin } from "./package-admin.js";
 import { catalogToolsRow, handlePackageCatalogCallback, handlePackageCatalogSearch } from "./package-catalog.js";
@@ -187,6 +187,15 @@ async function packageCatalogDeps(env) {
   const ctx = await quoteContext(env);
   return { listProducts: () => listProducts(env, ctx.snapshot), priceFor: product => makeSandboxStarQuote({ product, ...ctx }) };
 }
+function couponDeps(env) {
+  return {
+    listCouponProducts: () => listProducts(env),
+    canCouponProduct: async id => {
+      const product = await findProduct(env,id);
+      return product ? (makeSandboxStarQuote({product,...await quoteContext(env)})?.amountXtr ?? false) : false;
+    }
+  };
+}
 function offerLabel(quote) {
   if (!quote) return null;
   const num = countFa(quote.amountXtr);
@@ -295,15 +304,24 @@ async function showProducts(env, chatId, requestedPage = 0, { allowVisual = fals
     const offset = page * CATALOG_PAGE_SIZE;
     const visible = products.slice(offset, offset + CATALOG_PAGE_SIZE)
       .map(product => ({ ...product, price: ctx ? offerLabel(makeSandboxStarQuote({product,...ctx})) : priceView(product,mode,margin) }));
-    if (visual && allowVisual) {
+    if (visual && allowVisual && env.ASSETS) {
       try {
-        return await sendCatalogWidget(
-          env, chatId, visualCatalog(visible, { page, pageCount, mode }),
-          "✦ برای دیدن جزئیات، دکمهٔ محصول را بزن.",
-          packageMarkup(productListMarkup(visible, { page, pageCount, allowVisual: true, visual: true }), Boolean(ctx))
-        );
+        const image = await env.ASSETS.fetch(new Request("https://assets.local/nexora-logo.png"));
+        if (!image.ok) throw new Error("NEXORA_LOGO_UNAVAILABLE");
+        const caption = [
+          `✦ ${BRAND} | کاتالوگ قابل فوروارد`,
+          ...(mode === "sandbox" ? ["🧪 نسخهٔ آزمایشی"] : []),
+          `صفحهٔ ${countFa(page + 1)} از ${countFa(pageCount)}`, "",
+          ...visible.map(product => {
+            const stock = stockInfo(product);
+            return `${stock.marker} ${plainText(product.name, 50)} | ${stock.label}${product.price ? ` | ${plainText(product.price.short, 30)}` : ""}`;
+          }),
+          "", "برای دیدن جزئیات، محصول را انتخاب کن."
+        ].join("\n");
+        return await sendShareableCatalogPhoto(env, chatId, await image.blob(), caption,
+          packageMarkup(productListMarkup(visible, { page, pageCount, allowVisual: true, visual: true }), Boolean(ctx)));
       } catch {
-        console.warn("nexora_catalog_widget_unavailable");
+        console.warn("nexora_catalog_photo_unavailable");
       }
     }
     const lines = visible.map(product => {
@@ -878,7 +896,7 @@ async function handleCallback(env, query) {
     onRefunded:o=>maybeReverseSandboxReferral(env,awardIds(o)),
     afterReceipt:o=>phase7Receipt(env,null,o.id)
   })) return;
-  if (phase7Sandbox(env) && await handlePhase7CouponCallback(env,query)) return;
+  if (phase7Sandbox(env) && await handlePhase7CouponCallback(env,query,couponDeps(env))) return;
   if (fullSandbox(env) && await handleAdminDossierCallback(env,query)) return;
   await answerCallbackQuery(env, query.id).catch(() => {});
   if (data.startsWith("admin:") && !privateOwner) return;
@@ -906,6 +924,7 @@ async function handleCallback(env, query) {
     }
     if(await handleSandboxWalletCallback(env,query))return;
   }
+  if (await packageSupportCallback(env,query)) return;
   if (fullSandbox(env)) {
     if (await adminTicketCallback(env,query)) return;
     if (await handleSandboxAdminQuickUI(env,query)) return;
@@ -914,7 +933,6 @@ async function handleCallback(env, query) {
       const ok = await confirmSandboxDelivery(env,data.slice(5),userId);
       return sendMessage(env,chatId,ok ? "✅ تأییدت ثبت شد. کد آزمایشی را گرفتی." : "تأیید دریافت ثبت نشد. رسید را دوباره از «سفارش‌های من» باز کن.");
     }
-    if (await packageSupportCallback(env,query)) return;
     if (data.startsWith("pkgadm:")) {
       if (privateOwner && !await showAdminDossier(env,chatId,userId,data.slice(7))) {
         await showPackageAdmin(env,chatId,userId,data.slice(7),adminDeps(env,chatId,userId));
@@ -1069,7 +1087,7 @@ async function handleMessage(env, message) {
     if(await phase7AdminFormsMessage(env,message))return;
     if(await handlePhase7StockoutCommand(env,message))return;
     if(await handleSandboxAnnouncementCommand(env,message))return;
-    if(await handlePhase7CouponMessage(env,message,{canCouponProduct:async serviceId=>Boolean(await findProduct(env,serviceId))}))return;
+    if(await handlePhase7CouponMessage(env,message,couponDeps(env)))return;
     if(await ownerPhase7Tools(env,message))return;
     if(await handleSandboxWalletCommand(env,message)){
       if(inPrivate&&(text==="/wallet"||text==="💰 کیف پول من"))
@@ -1081,12 +1099,12 @@ async function handleMessage(env, message) {
     if (await adminTicketMessage(env,message)) return;
     if (await handleAdminDossierMessage(env,message)) return;
     if (await packageAdminCommand(env,message,adminDeps(env,chatId,user.id))) return;
-    if (await packageSupportMessage(env,message)) return;
     if (/^\/search(?:@[A-Za-z0-9_]+)?(?:\s|$)/u.test(text)) {
       if (inPrivate) return handlePackageCatalogSearch(env,chatId,text,await packageCatalogDeps(env));
       return;
     }
   }
+  if (await packageSupportMessage(env,message)) return;
   if (/^\/(admin|producthelp|addproduct|editproduct|hideproduct|showproduct|deleteproduct|manualorder|deliverorder|setemoji|emojihelp|setmargin)(?:\s|$)/.test(text)
      && !inPrivate) return;
 
@@ -1195,12 +1213,12 @@ async function handleMessage(env, message) {
     const existing = await env.DB.prepare(
       "SELECT id FROM tickets WHERE telegram_id = ?1 AND environment = ?2 AND status != 'closed' ORDER BY updated_at DESC LIMIT 1"
     ).bind(userId, resolveAppMode(env)).first();
-    if (existing) return sendMessage(env, chatId, `تیکت باز شما: ${existing.id}\nپیامت را همین‌جا بفرست.`, { reply_markup: mainMenuMarkup });
+    if (existing) return sendMessage(env, chatId, `تیکت باز شما: ${existing.id}\nبرای افزودن پیام از /supportmsg و بعد متن پیام استفاده کن.`, { reply_markup: mainMenuMarkup });
     const ticketId = newId();
     await env.DB.prepare(
       "INSERT INTO tickets(id, telegram_id, subject, status, environment) VALUES (?1, ?2, 'درخواست پشتیبانی', 'open', ?3)"
     ).bind(ticketId, userId, resolveAppMode(env)).run();
-    return sendMessage(env, chatId, `تیکت شما با شناسه ${ticketId} ایجاد شد. پیام بعدی‌ات را ارسال کن تا به تیکت متصل شود.`, { reply_markup: mainMenuMarkup });
+    return sendMessage(env, chatId, `تیکت شما با شناسه ${ticketId} ایجاد شد. برای افزودن پیام از /supportmsg و بعد متن پیام استفاده کن.`, { reply_markup: mainMenuMarkup });
   }
 
   if (text === "📢 عضویت در کانال") {
@@ -1235,31 +1253,21 @@ async function handleMessage(env, message) {
     return sendMessage(env, chatId, "۱. محصولات را مشاهده کن.\n۲. جزئیات و موجودی را بررسی کن.\n۳. برای خرید، عضویت کانال بررسی می‌شود.\n۴. سفارش و پرداخت طبق دستور ربات انجام می‌شود.\n\nدر محیط آزمایشی هیچ پرداخت واقعی انجام نمی‌شود.", { reply_markup: mainMenuMarkup });
   }
 
-  if (fullSandbox(env)) {
-    if (await packageSupportFallback(env,message)) return;
-  } else {
-    const openTicket = await env.DB.prepare(
-      `SELECT id FROM tickets
-       WHERE telegram_id = ?1 AND environment = ?2 AND status IN ('open','waiting_admin','waiting_user')
-       ORDER BY updated_at DESC LIMIT 1`
-    ).bind(userId, resolveAppMode(env)).first();
-
-    if (message.chat.type === "private" && openTicket && (message.text || message.photo || message.document)) {
-      await env.DB.prepare(
-        `INSERT INTO ticket_messages(id, ticket_id, sender_telegram_id, message_text, telegram_file_id)
-         VALUES (?1, ?2, ?3, ?4, ?5)`
-      ).bind(
-        newId(),
-        openTicket.id,
-        userId,
-        message.text || null,
-        message.photo?.at(-1)?.file_id || message.document?.file_id || null
-      ).run();
-      await env.DB.prepare(
-        "UPDATE tickets SET status = 'waiting_admin', updated_at = ?1 WHERE id = ?2"
-      ).bind(nowIso(), openTicket.id).run();
-      return sendMessage(env, chatId, "پیامت به تیکت پشتیبانی اضافه شد.");
-    }
+  if (await packageSupportFallback(env,message)) return;
+  const legacySupport = resolveAppMode(env) !== "sandbox" && inPrivate && /^\/supportmsg\s+(\S[\s\S]*)$/u.exec(text);
+  if (legacySupport) {
+    const id = newId();
+    const mode = resolveAppMode(env);
+    const inserted = await env.DB.prepare(
+      `INSERT INTO ticket_messages(id, ticket_id, sender_telegram_id, message_text)
+       SELECT ?1,id,?2,?3 FROM tickets WHERE telegram_id=?2 AND environment=?4
+         AND status IN ('open','waiting_admin','waiting_user') ORDER BY updated_at DESC LIMIT 1`
+    ).bind(id,userId,legacySupport[1].slice(0,2000),mode).run();
+    if (!inserted.meta?.changes) return sendMessage(env,chatId,"اول از منوی پشتیبانی تیکت باز کن.");
+    await env.DB.prepare(
+      "UPDATE tickets SET status='waiting_admin', updated_at=?1 WHERE id=(SELECT ticket_id FROM ticket_messages WHERE id=?2) AND status!='closed'"
+    ).bind(nowIso(),id).run();
+    return sendMessage(env,chatId,"پیامت به تیکت پشتیبانی اضافه شد.");
   }
 
   return sendMessage(env, chatId, "گزینه موردنظر را از منوی اصلی انتخاب کن.", { reply_markup: mainMenuMarkup });

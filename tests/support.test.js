@@ -31,13 +31,11 @@ test("private support: one open ticket, admin-only review, reply, and close", as
     return Response.json({ ok: true, result: { message_id: sent.length } });
   };
   let updateId = 0;
-  async function message(sender, text, type = "private") {
+  async function update(data) {
     const request = new Request("https://unit-test.invalid/telegram/webhook", {
       method: "POST",
       headers: { "X-Telegram-Bot-Api-Secret-Token": "sandbox-secret" },
-      body: JSON.stringify({
-        update_id: ++updateId, message: { chat: { id: sender, type }, from: { id: sender }, text }
-      })
+      body: JSON.stringify({update_id: ++updateId,...data})
     });
     const res = await worker.fetch(request, {
       DB: db, APP_MODE: "sandbox", ADMIN_TELEGRAM_ID: "2",
@@ -46,12 +44,19 @@ test("private support: one open ticket, admin-only review, reply, and close", as
     assert.equal(res.status, 200);
     return sent.at(-1);
   }
+  function message(sender,text,type="private",reply) {
+    return update({message:{chat:{id:sender,type},from:{id:sender},text,...(reply?{reply_to_message:reply}:{})}});
+  }
   try {
     await message(1, "🎫 پشتیبانی");
     const id = sql.prepare("SELECT id FROM tickets").get().id;
     await message(1, "/paysupport");
     assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM tickets").get().n, 1);
-    await message(1, "test question");
+    await message(1, "ordinary message");
+    assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM ticket_messages").get().n, 0);
+    const prompt = await update({callback_query:{id:"support",from:{id:1},message:{chat:{id:1,type:"private"}},data:"support:write:"+id}});
+    assert.equal(prompt.reply_markup.force_reply,true);
+    await message(1, "test question","private",{from:{is_bot:true},message_id:sent.indexOf(prompt)+1,text:prompt.text});
     assert.match((await message(2, "/tickets")).text, new RegExp(id));
     assert.match((await message(2, "/ticket " + id)).text, /test question/);
     assert.doesNotMatch((await message(1, "/ticket " + id)).text, /test question/);
