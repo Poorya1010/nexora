@@ -95,6 +95,24 @@ export async function sendMessage(env, chatId, text, extra = {}) {
   }
 }
 
+export async function sendWelcomePhoto(env, chatId, photo, text, markup) {
+  if (!env.TELEGRAM_BOT_TOKEN) throw new Error("TELEGRAM_BOT_TOKEN_MISSING");
+  const render = await applyPremiumEmojiTokens(env, text);
+  const form = new FormData();
+  form.set("chat_id", String(chatId));
+  form.set("photo", photo, "nexora-logo.png");
+  form.set("caption", render.text);
+  form.set("reply_markup", JSON.stringify(markup));
+  if (render.entities.length) form.set("caption_entities", JSON.stringify(render.entities));
+  const result = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendPhoto`, {
+    method: "POST",
+    body: form
+  });
+  const payload = await result.json().catch(() => null);
+  if (!result.ok || !payload?.ok) throw new Error("TELEGRAM_SEND_WELCOME_PHOTO_FAILED");
+  return payload.result;
+}
+
 export function answerCallbackQuery(env, callbackQueryId, text = "") {
   return callTelegram(env, "answerCallbackQuery", {
     callback_query_id: callbackQueryId,

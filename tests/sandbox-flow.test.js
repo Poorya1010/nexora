@@ -1,0 +1,95 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
+import worker from "../src/index.js";
+
+test("sandbox purchase uses the Telegram entry point, freezes price, and never contacts the supplier", async t => {
+  const sql = new DatabaseSync(":memory:");
+  t.after(() => sql.close());
+  for (const name of ["0001_init.sql", "0002_catalog_management.sql"]) {
+    sql.exec(readFileSync(new URL("../migrations/" + name, import.meta.url), "utf8"));
+  }
+  const DB = {
+    prepare(query) {
+      const statement = sql.prepare(query);
+      function bind(...args) {
+        const values = Object.fromEntries(args.map((arg, i) => [String(i + 1), arg]));
+        return {
+          run: async () => ({ meta: statement.run(values) }),
+          first: async () => statement.get(values) ?? null,
+          all: async () => ({ results: statement.all(values) })
+        };
+      }
+      return { bind, ...bind() };
+    }
+  };
+  const sent = [];
+  let member = false;
+  const alertsChat = "-1001234";
+  let enableTestAlerts = false;
+  t.mock.method(globalThis, "fetch", async (url, opts) => {
+    const endpoint = new URL(url);
+    assert.equal(endpoint.hostname, "api.telegram.org");
+    const method = endpoint.pathname.split("/").at(-1);
+    if (method === "getChatMember") return Response.json({ ok: true, result: { status: member ? "member" : "left" } });
+    if (method === "answerCallbackQuery") return Response.json({ ok: true, result: true });
+    assert.equal(method, "sendMessage");
+    sent.push(JSON.parse(opts.body));
+    return Response.json({ ok: true, result: { message_id: sent.length } });
+  });
+
+  let nextId = 0;
+  async function send(update) {
+    const result = await worker.fetch(new Request("https://unit-test.invalid/telegram/webhook", {
+      method: "POST",
+      headers: { "X-Telegram-Bot-Api-Secret-Token": "sandbox-secret" },
+      body: JSON.stringify({ update_id: ++nextId, ...update })
+    }), { DB, APP_MODE: "sandbox", ADMIN_TELEGRAM_ID: "2", SANDBOX_ALERTS_CHAT_ID: alertsChat, SANDBOX_ALERTS_ENABLED: enableTestAlerts ? "YES" : "NO", TELEGRAM_BOT_TOKEN: "mock", TELEGRAM_WEBHOOK_SECRET: "sandbox-secret" });
+    assert.equal(result.status, 200);
+    return sent.at(-1);
+  }
+  const chat = id => ({ id, type: "private" });
+  const message = (text, id = 1) => send({ message: { from: { id }, chat: chat(id), text } });
+  const callback = data => send({ callback_query: { id: String(nextId), from: { id: 1 }, message: { chat: chat(1) }, data } });
+  const orders = () => sql.prepare("SELECT * FROM orders ORDER BY rowid").all();
+
+  assert.match((await message("/start")).text, /نسخهٔ آزمایشی/);
+  const catalog = await message("🛒 خرید محصول");
+  assert.match(catalog.text, /موجود نیست/);
+  assert.match((await callback("buy:DEMO_MUSIC_1M")).text, /عضو کانال/);
+  assert.equal(orders().length, 0);
+  member = true;
+  await callback("buy:DEMO_VPN_1M");
+  assert.equal(orders().length, 0);
+
+  assert.match((await callback("buy:DEMO_MUSIC_1M")).text, /125/);
+  const first = orders()[0];
+  assert.equal(JSON.parse(first.price_snapshot_json).margin_bps, 2000);
+  assert.equal(first.cost_minor, 100);
+  await message("/setmargin 50", 2);
+  assert.match((await callback("buy:DEMO_MUSIC_1M")).text, /200/);
+  const [unchanged, second] = orders();
+  assert.equal(unchanged.sale_price_minor, 125);
+  assert.equal(second.sale_price_minor, 200);
+
+  assert.match((await callback("testfail:" + first.id)).text, /پرداخت ناموفق/);
+  assert.match((await callback("testpay:" + first.id)).text, /قبلاً ثبت/);
+  assert.equal(orders()[0].status, "sandbox_payment_failed");
+  assert.equal(orders()[0].delivered_products_json, null);
+  const responses = await Promise.all([callback("testpay:" + second.id), callback("testpay:" + second.id)]);
+  assert.equal(sent.filter(item => /کدهای آزمایشی/.test(item.text)).length, 1);
+  assert.equal(orders()[1].status, "delivered");
+  assert.match(JSON.parse(orders()[1].delivered_products_json)[0], /^NEXORA-TEST-/);
+  assert.equal(responses.length, 2);
+  assert.ok(!sent.some(item => item.chat_id === alertsChat));
+  enableTestAlerts = true;
+  await callback("buy:DEMO_MUSIC_1M");
+  const third = orders().at(-1);
+  await Promise.all([callback("testpay:" + third.id), callback("testpay:" + third.id)]);
+  const notices = sent.filter(item => item.chat_id === alertsChat);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0].text, /آزمایشی/);
+  assert.ok(!notices[0].text.includes(third.id));
+  assert.doesNotMatch(notices[0].text, /NEXORA-TEST-|DEMO_MUSIC/);
+});

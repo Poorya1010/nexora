@@ -3,8 +3,10 @@ import { resolveAppMode } from "../core/mode.js";
 import { SANDBOX_PRODUCTS, createSandboxOrder, createSandboxDelivery } from "../core/sandbox.js";
 import { createPagluClient } from "../integrations/paglu.js";
 import { reserveSupplierSlot } from "../integrations/supplier-rate-limit.js";
-import { answerCallbackQuery, getChatMember, getMe, sendMessage } from "../integrations/telegram.js";
+import { answerCallbackQuery, getChatMember, getMe, sendMessage, sendWelcomePhoto } from "../integrations/telegram.js";
 import { adminMenuMarkup, mainMenuMarkup, productDetailsMarkup, productListMarkup } from "./keyboards.js";
+
+import { BRAND, CATALOG_PAGE_SIZE, countFa, previewDeliveryNotice, summarizeOrders, welcomeText } from "./brand.js";
 
 const CHANNEL = (env) => env.TELEGRAM_CHANNEL_ID || "@EXORA6";
 const nowIso = () => new Date().toISOString();
@@ -226,34 +228,53 @@ async function isChannelMember(env, userId) {
     (member.status === "restricted" && member.is_member === true);
 }
 
-async function showProducts(env, chatId) {
+async function showWelcome(env, chatId) {
+  const text = welcomeText(resolveAppMode(env));
+  if (env.ASSETS) {
+    try {
+      const file = await env.ASSETS.fetch(new Request("https://assets.local/nexora-logo.png"));
+      if (!file.ok) throw new Error("NEXORA_LOGO_UNAVAILABLE");
+      return await sendWelcomePhoto(env, chatId, await file.blob(), text, mainMenuMarkup);
+    } catch {
+      console.warn("nexora_welcome_photo_unavailable");
+    }
+  }
+  return sendMessage(env, chatId, text, { reply_markup: mainMenuMarkup });
+}
+
+async function showProducts(env, chatId, requestedPage = 0) {
   try {
     const products = await listProducts(env);
     if (!products.length) {
-      await sendMessage(env, chatId, "فعلاً محصولی برای نمایش دریافت نشد.", { reply_markup: mainMenuMarkup });
-      return;
+      return await sendMessage(env, chatId, "فعلاً محصولی برای نمایش دریافت نشد.", { reply_markup: mainMenuMarkup });
     }
-    const lines = products.map((product, index) => {
+    const pageCount = Math.ceil(products.length / CATALOG_PAGE_SIZE);
+    const page = Math.max(0, Math.min(requestedPage, pageCount - 1));
+    const offset = page * CATALOG_PAGE_SIZE;
+    const visible = products.slice(offset, offset + CATALOG_PAGE_SIZE);
+    const lines = visible.map((product, index) => {
       const featured = product.featured ? " [sparkle]" : "";
-      return `${index + 1}. [product] ${product.name}${featured}\n   └─ ${stockLabel(product)}`;
+      return `${countFa(offset + index + 1)}. ${String(product.name).slice(0, 110)}${featured}\n   └─ ${stockLabel(product)}`;
     });
-    const featured = products.filter((product) => product.featured);
-    const offerLines = featured.length
-      ? `\n\n╭━━ [sparkle] پیشنهادهای ویژه ━━╮\n${featured.map((p) => `🎁 ${p.name}${p.featured_text ? `\n   └─ ${p.featured_text}` : ""}`).join("\n\n")}`
-      : "";
-    const header = `[brand] NEXORA | نکسورا\n\n[product] خلاصه موجودی محصولات\n━━━━━━━━━━━━━━━━━━\n\n`;
-    const footer = "\n\n━━━━━━━━━━━━━━━━━━\n[shield] شرایط و پشتیبانی از منوی اصلی\n👇 برای مشاهده توضیحات، محصول را انتخاب کن.";
-    await sendMessage(
-      env,
-      chatId,
-      `${resolveAppMode(env) === "sandbox" ? "🧪 فهرست آزمایشی — سفارش‌ها واقعی نیستند\n\n" : ""}${header}${lines.join("\n\n")}${offerLines}${footer}`,
-      { reply_markup: productListMarkup(products) }
-    );
-  } catch (error) {
-    await sendMessage(
-      env,
-      chatId,
-      "دریافت فهرست محصولات در حال حاضر ممکن نیست. موجودی قدیمی یا حدسی نمایش داده نمی‌شود.",
+    const featured = page === 0 ? products.filter(p => p.featured).slice(0, 3) : [];
+    const offers = featured.length ? [
+      "", "[sparkle] پیشنهاد ویژه",
+      ...featured.map(p => `• ${String(p.name).slice(0, 80)}${p.featured_text ? ` | ${String(p.featured_text).slice(0, 110)}` : ""}`)
+    ] : [];
+    const message = [
+      `[brand] ${BRAND}`,
+      "[product] کاتالوگ | موجودی و جزئیات",
+      ...(resolveAppMode(env) === "sandbox" ? ["🧪 نسخهٔ آزمایشی | سفارش‌ها واقعی نیستند."] : []),
+      `صفحهٔ ${countFa(page + 1)} از ${countFa(pageCount)}`,
+      "", lines.join("\n\n"), ...offers, "", "برای دیدن شرایط و شروع خرید، محصول را انتخاب کن."
+    ].join("\n");
+    return await sendMessage(env, chatId, message, {
+      reply_markup: productListMarkup(visible, { page, pageCount })
+    });
+  } catch {
+    return sendMessage(
+      env, chatId,
+      "فعلاً کاتالوگ در دسترس نیست. موجودی یا قیمت حدسی نمایش داده نمی‌شود.",
       { reply_markup: mainMenuMarkup }
     );
   }
@@ -313,23 +334,32 @@ async function beginPurchase(env, chatId, userId, serviceId) {
 
   if (resolveAppMode(env) === "sandbox") {
     const order = createSandboxOrder({ serviceId, product, telegramId: userId, quantity: 1 });
+    const marginBps = Number(await getSetting(env.DB, "margin_bps", "2000"));
+    // Demo fixtures have explicitly synthetic costs; user-created manual prices are not supplier costs.
+    const costMinor = product.test_cost_minor ?? null;
+    const salePriceMinor = costMinor === null ? null : calculateGrossMarginPriceMinor(costMinor, marginBps);
     await env.DB.prepare(
       `INSERT INTO orders(
         id, telegram_id, service_id, quantity, currency, idempotency_key,
-        status, environment, price_snapshot_json
-      ) VALUES (?1, ?2, ?3, 1, 'TEST', ?4, ?5, 'sandbox', ?6)`
+        status, environment, cost_minor, sale_price_minor, margin_bps, price_snapshot_json
+      ) VALUES (?1, ?2, ?3, 1, 'TEST', ?4, ?5, 'sandbox', ?6, ?7, ?8, ?9)`
     ).bind(
-      order.order_id,
-      String(userId),
-      serviceId,
-      newId(),
-      order.status,
-      JSON.stringify({ mode: "sandbox", synthetic: true })
+      order.order_id, String(userId), serviceId, newId(), order.status,
+      costMinor, salePriceMinor, marginBps,
+      JSON.stringify({
+        mode: "sandbox", synthetic: true, currency: "TEST",
+        cost_minor: costMinor, sale_price_minor: salePriceMinor, margin_bps: marginBps,
+        formula: "gross_margin_v1"
+      })
     ).run();
 
-    await sendMessage(env, chatId, `🧪 سفارش آزمایشی ${order.order_id} ساخته شد.\nهیچ پرداخت یا سفارش واقعی انجام نمی‌شود.`, {
+    const demoPrice = salePriceMinor === null ? "" : `\nمبلغ نمونه: ${salePriceMinor} واحد آزمایشی`;
+    await sendMessage(env, chatId, `🧪 سفارش آزمایشی ${order.order_id} ساخته شد.${demoPrice}\nهیچ پرداخت یا سفارش واقعی انجام نمی‌شود.`, {
       reply_markup: {
-        inline_keyboard: [[{ text: "🧪 شبیه‌سازی پرداخت", callback_data: `testpay:${order.order_id}` }]]
+        inline_keyboard: [
+          [{ text: "🧪 پرداخت موفق", callback_data: `testpay:${order.order_id}` }],
+          [{ text: "🧪 پرداخت ناموفق", callback_data: `testfail:${order.order_id}` }]
+        ]
       }
     });
     return;
@@ -596,6 +626,7 @@ async function handleCallback(env, query) {
   await answerCallbackQuery(env, query.id).catch(() => {});
 
   if (data === "products:back") return showProducts(env, chatId);
+  if (/^catalog:[0-9]{1,6}$/.test(data)) return showProducts(env, chatId, Number(data.slice(8)));
 
   if (data.startsWith("product:")) {
     return showProduct(env, chatId, data.slice("product:".length));
@@ -609,23 +640,40 @@ async function handleCallback(env, query) {
     return beginPurchase(env, chatId, userId, data.slice("membership:".length));
   }
 
-  if (data.startsWith("testpay:")) {
+  if (data.startsWith("testpay:") || data.startsWith("testfail:")) {
     if (resolveAppMode(env) !== "sandbox") {
       return sendMessage(env, chatId, "این عملیات فقط در محیط آزمایشی مجاز است.");
     }
-    const orderId = data.slice("testpay:".length);
+    const failed = data.startsWith("testfail:");
+    const orderId = data.slice(data.indexOf(":") + 1);
     const order = await env.DB.prepare(
-      "SELECT * FROM orders WHERE id = ?1 AND telegram_id = ?2 AND environment = 'sandbox'"
+      "SELECT quantity FROM orders WHERE id = ?1 AND telegram_id = ?2 AND environment = 'sandbox'"
     ).bind(orderId, String(userId)).first();
-    if (!order || order.status !== "sandbox_awaiting_test_payment") {
-      return sendMessage(env, chatId, "سفارش آزمایشی معتبر یا در انتظار پرداخت پیدا نشد.");
+    if (!order) return sendMessage(env, chatId, "سفارش آزمایشی پیدا نشد.");
+
+    const delivery = failed ? null : createSandboxDelivery(orderId, order.quantity);
+    const result = await env.DB.prepare(
+      `UPDATE orders SET status = ?1, delivered_products_json = ?2, updated_at = ?3
+       WHERE id = ?4 AND telegram_id = ?5 AND environment = 'sandbox'
+       AND status = 'sandbox_awaiting_test_payment'`
+    ).bind(
+      failed ? "sandbox_payment_failed" : "delivered",
+      delivery === null ? null : JSON.stringify(delivery), nowIso(), orderId, String(userId)
+    ).run();
+    if (!Number(result.meta?.changes || 0)) {
+      return sendMessage(env, chatId, "نتیجهٔ این سفارش آزمایشی قبلاً ثبت شده است.");
     }
-    const delivery = createSandboxDelivery(orderId, order.quantity);
-    await env.DB.prepare(
-      `UPDATE orders SET status = 'delivered', delivered_products_json = ?1, updated_at = ?2
-       WHERE id = ?3 AND environment = 'sandbox'`
-    ).bind(JSON.stringify(delivery), nowIso(), orderId).run();
-    return sendMessage(env, chatId, `✅ پرداخت و تحویل شبیه‌سازی شد.\n\nکدهای آزمایشی:\n${delivery.join("\n")}\n\nاین کدها واقعی نیستند.`);
+    if (failed) return sendMessage(env, chatId, "🧪 پرداخت ناموفق شبیه‌سازی شد؛ هیچ کدی تحویل نشد.");
+    const reply = await sendMessage(env, chatId, `✅ پرداخت و تحویل شبیه‌سازی شد.\n\nکدهای آزمایشی:\n${delivery.join("\n")}\n\nاین کدها واقعی نیستند.`);
+    const alerts = env.SANDBOX_ALERTS_CHAT_ID;
+    if (env.SANDBOX_ALERTS_ENABLED === "YES" && typeof alerts === "string" && /^-100[0-9]+$/.test(alerts)) {
+      try {
+        await sendMessage(env, alerts, previewDeliveryNotice());
+      } catch {
+        console.warn("nexora_sandbox_test_notice_unavailable");
+      }
+    }
+    return reply;
   }
 
   if (data === "admin:tickets") {
@@ -668,14 +716,7 @@ async function handleMessage(env, message) {
 
   await ensureUser(env.DB, user);
 
-  if (text === "/start" || text === "/start nexora") {
-    return sendMessage(
-      env,
-      chatId,
-      `[brand] NEXORA | نکسورا\nبه فروشگاه هوشمند محصولات دیجیتال خوش آمدی.\n${resolveAppMode(env) === "sandbox" ? "🧪 ربات در محیط آزمایشی است؛ خریدها واقعی نیستند." : ""}`,
-      { reply_markup: mainMenuMarkup }
-    );
-  }
+  if (text === "/start" || text === "/start nexora") return showWelcome(env, chatId);
 
   if (text === "/admin") {
     if (userId !== String(env.ADMIN_TELEGRAM_ID || "")) {
@@ -767,11 +808,7 @@ async function handleMessage(env, message) {
        WHERE telegram_id = ?1 AND environment = ?2
        ORDER BY created_at DESC LIMIT 10`
     ).bind(userId, resolveAppMode(env)).all();
-    const orders = result.results || [];
-    const body = orders.length
-      ? orders.map((o) => `• ${o.service_id} — ${o.status} — ${o.id}`).join("\n")
-      : "هنوز سفارشی ثبت نشده است.";
-    return sendMessage(env, chatId, body, { reply_markup: mainMenuMarkup });
+    return sendMessage(env, chatId, summarizeOrders(result.results || []), { reply_markup: mainMenuMarkup });
   }
 
   if (text === "🎫 پشتیبانی" || text === "/paysupport") {
