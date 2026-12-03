@@ -88,7 +88,7 @@ export function createCatalogWorker({catalogFetch=fetchLivePagluCatalog,now=Date
     const enabled=catalogApproval(e), cfg=clientSetup(e);
     if(u.pathname==="/_ops/catalog-connect")return connectCatalog(req,e,{
       cfg,now,fetchImpl:globalThis.fetch,
-      checkSupplier:async()=>Boolean(await items({...e,LIVE_CATALOG_PUBLIC_APPROVAL:"YES"}))
+      checkSupplier:()=>catalogFetch({...e,LIVE_CATALOG_PUBLIC_APPROVAL:"YES"},{fetchImpl:globalThis.fetch,now})
     });
     if(req.method==="GET"&&u.pathname==="/health")return json({
       ok:enabled&&cfg.configured,mode:"catalog_only",catalogApproved:enabled,telegramConfigured:cfg.configured,
