@@ -51,7 +51,7 @@ export async function renderSandboxStarsOrder(env,chatId,initial){
   let name=o.service_id;
   try{name=JSON.parse(o.price_snapshot_json)?.product_name||name;}catch{}
   const codes=syntheticDeliveryCodes(o);
-  let discount; try {discount=JSON.parse(o.price_snapshot_json)?.quote?.coupon?.discountStars;} catch {}
+  let discount, unit, subtotal; try {const q=JSON.parse(o.price_snapshot_json)?.quote; discount=q?.coupon?.discountStars; unit=q?.unitStars; subtotal=q?.subtotalStars;} catch {}
   const keys=o.status===PENDING?[
     [{text:"✅ شبیه‌سازی پرداخت موفق",callback_data:"pstars:ok:"+o.id,style:"success"}],
     [{text:"✖️ شبیه‌سازی پرداخت ناموفق",callback_data:"pstars:fail:"+o.id,style:"danger"}]
@@ -61,6 +61,7 @@ export async function renderSandboxStarsOrder(env,chatId,initial){
   return sendTrackedReceipt(env,chatId,o,[
     "✦ "+BRAND+" | فاکتور و رسید آزمایشی Stars","📦 "+plainText(name,96),
     "📊 وضعیت: "+(labels[o.status]||"در حال پیگیری"),"🔢 تعداد: "+countFa(o.quantity),
+    ...(o.quantity>1&&Number.isSafeInteger(unit)&&Number.isSafeInteger(subtotal)?["⭐ قیمت واحد: "+countFa(unit)+" Stars آزمایشی","🧮 جمع قبل از تخفیف: "+countFa(subtotal)+" Stars آزمایشی"]:[]),
     "⭐ مبلغ: "+countFa(o.sale_price_minor)+" Stars شبیه‌سازی‌شده","🧾 کد پیگیری: "+o.id,
     ...(Number.isSafeInteger(discount)&&discount>0?["🎟 تخفیف ثبت‌شده: "+countFa(discount)+" Stars آزمایشی"]:[]),
     ...(o.status===PENDING?["⏳ اعتبار فاکتور: ۱۵ دقیقه"]:[]),

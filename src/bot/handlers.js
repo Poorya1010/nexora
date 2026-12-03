@@ -348,6 +348,18 @@ async function showProducts(env, chatId, requestedPage = 0, { allowVisual = fals
   }
 }
 
+const qtyProduct=/^[A-Za-z0-9_-]{1,48}$/;
+const qtyCap=product=>stockInfo(product).key==="available"?Math.min(10,product.available_stock):0;
+const qtyPrompt=id=>"🔢 تعداد دلخواه نکسورا\nمحصول: "+id+"\nدر پاسخ به همین پیام فقط تعداد ۱ تا ۱۰ را بفرست.";
+async function showQuantity(env,chatId,id){
+  const product=await findProduct(env,id);
+  const max=product?qtyCap(product):0;
+  if(!max)return sendMessage(env,chatId,"موجودی فعلاً قابل تأیید نیست.");
+  const row=[1,2,3,5,10].filter(n=>n<=max).map(n=>({text:countFa(n),callback_data:"qty:"+n+":"+id}));
+  const keys=[row.slice(0,3),row.slice(3),...(max>1?[[{text:"✏️ تعداد دلخواه",callback_data:"qty:custom:"+id}]]:[]),
+    [{text:"‹ بازگشت به محصول",callback_data:"product:"+id}]].filter(x=>x.length);
+  return sendMessage(env,chatId,"🛒 "+plainText(product.name,96)+"\nحداکثر تعداد این سفارش: "+countFa(max)+"\nتعداد را برای ساخت فاکتور آزمایشی انتخاب کن.",{reply_markup:{inline_keyboard:keys}});
+}
 async function showProduct(env, chatId, serviceId) {
   const product = await findProduct(env, serviceId);
   if (!product) {
@@ -359,6 +371,8 @@ async function showProduct(env, chatId, serviceId) {
   const quote = fullSandbox(env) ? makeSandboxStarQuote({product,...await quoteContext(env)}) : null;
   const canBuy = stockInfo(product).key === "available" && (!fullSandbox(env) || Boolean(quote));
   const details = productDetailsMarkup(serviceId,canBuy?product.available_stock:0);
+  if (phase7Sandbox(env) && canBuy && Number(chatId)>0 && qtyCap(product)>1 && qtyProduct.test(serviceId))
+    details.inline_keyboard.unshift([{text:"🔢 انتخاب تعداد",callback_data:"qty:pick:"+serviceId,style:"primary"}]);
   if(phase7Sandbox(env)&&Number(chatId)>0) details.inline_keyboard.push([{text:"🎟 وارد کردن کد تخفیف",callback_data:"cp:enter"}]);
   await sendMessage(
     env,
@@ -368,7 +382,7 @@ async function showProduct(env, chatId, serviceId) {
   );
 }
 
-function membershipActions(env, serviceId) {
+function membershipActions(env, serviceId,quantity=1) {
   const channel = CHANNEL(env);
   const channelButton = /^@[A-Za-z0-9_]+$/.test(channel)
     ? [[{ text: "📢 عضویت در کانال", url: `https://t.me/${channel.slice(1)}` }]]
@@ -376,13 +390,13 @@ function membershipActions(env, serviceId) {
   return {
     inline_keyboard: [
       ...channelButton,
-      [{ text: "🔄 بررسی دوبارهٔ عضویت", callback_data: `membership:${serviceId}`, style: "primary" }],
+      [{ text: "🔄 بررسی دوبارهٔ عضویت", callback_data: quantity>1 ? "qty:"+quantity+":"+serviceId : `membership:${serviceId}`, style: "primary" }],
       [{ text: "‹ بازگشت به محصول", callback_data: `product:${serviceId}` }]
     ]
   };
 }
 
-async function beginPurchase(env, chatId, userId, serviceId, checkoutKey) {
+async function beginPurchase(env, chatId, userId, serviceId, checkoutKey,quantity=1) {
   if (fullSandbox(env)) {
     if (await sandboxMaintenanceEnabled(env)) return sendMessage(env,chatId,"خرید آزمایشی به‌دلیل تعمیر موقتاً بسته است.");
     if (!await consumeSandboxAction(env,{actorId:userId,action:"purchase"})) return sendMessage(env,chatId,"درخواست‌ها زیاد است؛ یک دقیقه بعد دوباره امتحان کن.");
@@ -395,12 +409,12 @@ async function beginPurchase(env, chatId, userId, serviceId, checkoutKey) {
     console.warn("nexora_purchase_membership_unavailable");
     return sendMessage(env, chatId,
       "فعلاً نمی‌توانیم عضویت کانال را بررسی کنیم و سفارشی ثبت نشد. کمی بعد دوباره امتحان کن.",
-      { reply_markup: membershipActions(env, serviceId) });
+      { reply_markup: membershipActions(env, serviceId,quantity) });
   }
 
   if (!member) {
     return sendMessage(env, chatId, "برای ادامهٔ خرید، عضو کانال شو و بعد «بررسی دوبارهٔ عضویت» را بزن.", {
-      reply_markup: membershipActions(env, serviceId)
+      reply_markup: membershipActions(env, serviceId,quantity)
     });
   }
 
@@ -421,16 +435,20 @@ async function beginPurchase(env, chatId, userId, serviceId, checkoutKey) {
   }
 
   if (fullSandbox(env)) {
+    if (!Number.isSafeInteger(quantity)||quantity<1||quantity>qtyCap(product))
+      return sendMessage(env,chatId,"تعداد درخواستی بیشتر از موجودی یا سقف سفارش است؛ فاکتوری صادر نشد.",{reply_markup:{inline_keyboard:[[{text:"انتخاب دوبارهٔ تعداد",callback_data:"qty:pick:"+serviceId}]]}});
     const quote = makeSandboxStarQuote({product,...await quoteContext(env)});
     if (!quote) return sendMessage(env,chatId,"مبلغ آزمایشی معتبر نیست. سفارشی ثبت نشد.");
     await env.DB.prepare("INSERT OR IGNORE INTO users (telegram_id) VALUES (?1)").bind(String(userId)).run();
-    const promo = phase7Sandbox(env) ? await quoteSandboxCoupon(env,{userId,productId:serviceId,stars:quote.amountXtr}) : null;
+    const totalStars=quote.amountXtr*quantity;
+    if (!Number.isSafeInteger(totalStars)||totalStars<1||totalStars>1_000_000) return sendMessage(env,chatId,"جمع فاکتور آزمایشی خارج از محدوده است.");
+    const promo = phase7Sandbox(env) ? await quoteSandboxCoupon(env,{userId,productId:serviceId,stars:totalStars}) : null;
     if(promo?.reason) return sendMessage(env,chatId,promo.reason,{reply_markup:{inline_keyboard:[[{text:"🎟 کد دیگر",callback_data:"cp:enter"}]]}});
     let order;
     try {
       order = await createSandboxStarsOrder(env,{
-        userId,product,checkoutKey,stars:promo?.stars??quote.amountXtr,
-        snapshot:{...quote,margin_bps:quote.marginBps,...(promo?.coupon?{coupon:promo.coupon}:{})}
+        userId,product,quantity,checkoutKey,stars:promo?.stars??totalStars,
+        snapshot:{...quote,unitStars:quote.amountXtr,subtotalStars:totalStars,margin_bps:quote.marginBps,...(promo?.coupon?{coupon:promo.coupon}:{})}
       });
     } catch(e) {
       if(phase7Sandbox(env)&&isSandboxCouponConflict(e))return sendMessage(env,chatId,"این کد همین حالا رزرو یا استفاده شد. وضعیت کد را بررسی کن یا کد دیگری وارد کن.");
@@ -966,6 +984,16 @@ async function handleCallback(env, query) {
     return showProduct(env, chatId, data.slice("product:".length));
   }
 
+  if (data.startsWith("qty:")) {
+    const m=/^qty:(pick|custom|[1-9]|10):([A-Za-z0-9_-]{1,48})$/.exec(data);
+    if(!privateOwner||!phase7Sandbox(env)||!m)return;
+    if(m[1]==="pick")return showQuantity(env,chatId,m[2]);
+    if(m[1]==="custom")return sendMessage(env,chatId,qtyPrompt(m[2]),{reply_markup:{force_reply:true,input_field_placeholder:"مثلاً ۴"}});
+    const original=Number(query.message?.message_id);
+    const checkout=Number.isSafeInteger(original)&&original>0 ? "qty:"+original+":"+m[1] : query.id;
+    return beginPurchase(env,chatId,userId,m[2],checkout,Number(m[1]));
+  }
+
   if (data.startsWith("buy:") || data.startsWith("membership:")) {
     if (!privateOwner) return sendMessage(env, chatId, privateShopOnly);
     return beginPurchase(env, chatId, userId, data.slice(data.indexOf(":") + 1), query.id);
@@ -1084,6 +1112,17 @@ async function handleMessage(env, message) {
   if (text === "/start" || text === "/start nexora" || invite) return showWelcome(env, chatId);
   if(phase7Sandbox(env)){
     if(inPrivate&&/^\/start p_[A-Za-z0-9_-]{1,54}$/.test(text)) return showProduct(env,chatId,text.slice(9));
+    if(inPrivate&&message.reply_to_message?.from?.is_bot===true){
+      const reply=message.reply_to_message.text||"";
+      const id=/^🔢 تعداد دلخواه نکسورا\nمحصول: ([A-Za-z0-9_-]{1,48})\n/u.exec(reply)?.[1];
+      if(id&&reply===qtyPrompt(id)){
+        const n=text.replace(/[۰-۹٠-٩]/g,d=>String(d.charCodeAt(0)-(d>="۰"?0x06f0:0x0660)));
+        if(!/^(?:[1-9]|10)$/.test(n))return sendMessage(env,chatId,"یک عدد کامل از ۱ تا ۱۰ لازم است.",{reply_markup:{inline_keyboard:[[{text:"انتخاب دوبارهٔ تعداد",callback_data:"qty:pick:"+id}]]}});
+        const promptId=Number(message.reply_to_message.message_id);
+        if(!Number.isSafeInteger(promptId)||promptId<1)return;
+        return beginPurchase(env,chatId,userId,id,"qtyreply:"+promptId,Number(n));
+      }
+    }
     if(await phase7AdminFormsMessage(env,message))return;
     if(await handlePhase7StockoutCommand(env,message))return;
     if(await handleSandboxAnnouncementCommand(env,message))return;
