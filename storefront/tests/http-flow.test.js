@@ -12,13 +12,13 @@ function setup(){
      try{const r=processAction(next,JSON.parse(init.body));s=next;return Response.json(r)}
      catch(e){return Response.json({ok:false,error:e.message},{status:409})}}})}};
  const client=(admin=false)=>{
-   let cookie="",csrf="";
+   let cookie="",csrf="",attempt="";
    return {async get(path){const r=await worker.fetch(new Request(origin+path,{headers:{Cookie:cookie,...(admin?{Authorization:secret}:{})}}),env);
      const value=r.headers.get("set-cookie");if(value)cookie=value.split(";")[0];
-     const html=await r.text();const n=html.match(/name="(?:nonce|csrf)" value="([a-f0-9]+)"/);if(n)csrf=n[1];return {r,html}},
+     const html=await r.text();const n=html.match(/name="(?:nonce|csrf)" value="([a-f0-9]+)"/);if(n)csrf=n[1];const a=html.match(/name="attempt" value="([a-f0-9]+)"/);if(a)attempt=a[1];return {r,html}},
     async post(path,fields,overrides={}){
      return worker.fetch(new Request(origin+path,{method:"POST",headers:{Cookie:cookie,Origin:origin,...(admin?{Authorization:secret}:{}),...overrides},
-       body:new URLSearchParams({[admin?"csrf":"nonce"]:csrf,...fields})}),env);
+       body:new URLSearchParams({[admin?"csrf":"nonce"]:csrf,...(path==="/order"?{attempt}:{}),...fields})}),env);
     },get cookie(){return cookie;}};
  };
  return {env,client,get state(){return s}};
@@ -84,9 +84,15 @@ test("wallet, coupon, referral privacy and ticket routes agree with templates",a
  const invite=await a.get("/invite");
  assert.doesNotMatch(invite.html,new RegExp(sid));const code=invite.html.match(/ref=([a-f0-9]{24})/)[1];
  await b.get("/?ref="+code);assert.equal(Object.keys(x.state.growth.referrals).length,1);
+ const toolsPage=await admin.get("/admin/tools");
+ assert.doesNotMatch(toolsPage.html,new RegExp(sid));
+ const dashboard=await admin.get("/admin");
+ assert.doesNotMatch(dashboard.html,new RegExp(sid));
  await admin.get("/admin/tools");
- assert.equal((await admin.post("/admin/wallet",{customer:sid,operation:"topup.approve",amount:"166000",reference:"DEMO-3311"})).status,303);
- assert.equal((await admin.post("/admin/coupons",{productId:fixtureProducts[0].id,code:"ONE-123",amount:"1000",minutes:"90",assigned:sid})).status,303);
+ const customer=toolsPage.html.match(/<option value="([a-f0-9]{32})">/)[1];
+ assert.equal((await admin.post("/admin/wallet",{customer:sid,operation:"topup.approve",amount:"166000",reference:"DEMO-3311"})).status,409);
+ assert.equal((await admin.post("/admin/wallet",{customer,operation:"topup.approve",amount:"166000",reference:"DEMO-3311"})).status,303);
+ assert.equal((await admin.post("/admin/coupons",{productId:fixtureProducts[0].id,code:"ONE-123",amount:"1000",minutes:"90",assigned:customer})).status,303);
  const path=await create(a,"ONE-123"),id=path.split("/").at(-1);
  assert.equal(x.state.orders[id].total,Number(unit)-1000);
  await a.get(path);
@@ -105,4 +111,55 @@ test("the same buyer cannot reuse a checkout receipt to credit the wallet",async
  assert.equal((await a.post(path+"/receipt",{reference:"DEMO-GLOBAL12",observedToman:unit})).status,303);
  await a.get("/wallet");
  assert.equal((await a.post("/wallet",{action:"topup",amount:unit,reference:"DEMO-GLOBAL12"})).status,409);
+});
+
+test("repeated checkout submit creates one order; distinct form and browser stay separate",async()=>{
+ const x=setup(),a=x.client(),b=x.client(),fields={productId:fixtureProducts[0].id,quantity:"1"};
+ const firstPage=await a.get("/");
+ const attempt=firstPage.html.match(/name="attempt" value="([a-f0-9]+)"/)[1];
+ const first=await a.post("/order",fields),second=await a.post("/order",fields);
+ assert.equal(first.status,303);assert.equal(second.status,303);assert.equal(first.headers.get("location"),second.headers.get("location"));
+ assert.equal((await a.post("/order",{...fields,coupon:"DIFFERENT"})).status,409);
+ await b.get("/");
+ const other=await b.post("/order",{...fields,attempt});
+ assert.equal(other.status,303);assert.notEqual(other.headers.get("location"),first.headers.get("location"));
+ assert.equal(Object.keys(x.state.orders).length,2);
+});
+test("store page no longer displays sold stock as available",async()=>{
+ const x=setup(),a=x.client();
+ const p=fixtureProducts[0],now=Date.now();
+ for(let i=0;i<p.stock;i++)x.state.orders[i]={productId:p.id,quantity:1,status:"delivered",createdAt:now};
+ const home=await a.get("/");
+ assert.match(home.html,/ناموجود/);
+ assert.doesNotMatch(home.html,/ساخت سفارش نمونه/);
+});
+test("operator-held timely receipt can be approved exactly once after matching and recording reason",async()=>{
+ const x=setup(),a=x.client(),admin=x.client(true);
+ const path=await create(a),id=path.split("/").at(-1),ad="/admin/orders/"+id;
+ await a.get(path);
+ const receipt={reference:"DEMO-HOLD99",observedToman:unit,scenario:"ok"};
+ assert.equal((await a.post(path+"/receipt",receipt)).status,303);
+ await admin.get("/admin");
+ assert.equal((await admin.post(ad+"/review",{note:"نیاز به بررسی بیشتر"})).status,303);
+ assert.equal(x.state.orders[id].status,"manual_review");
+ const held=await admin.get("/admin");
+ assert.ok(held.html.includes(ad+"/approve"));
+ assert.match(held.html,/دلیل پایان بررسی دستی/);
+ assert.equal((await admin.post(ad+"/approve",receipt)).status,409);
+ assert.equal((await admin.post(ad+"/approve",{...receipt,observedToman:"1",note:"تطبیق شد"})).status,409);
+ assert.equal((await admin.post(ad+"/approve",{...receipt,note:"تطبیق شد"})).status,303);
+ assert.equal((await admin.post(ad+"/approve",{...receipt,note:"تطبیق شد"})).status,409);
+ assert.equal(x.state.orders[id].deliveryAttempts,1);
+ assert.ok(x.state.orders[id].notes.includes("تطبیق شد"));
+});
+test("amount-mismatch manual review does not acquire an approval action",async()=>{
+ const x=setup(),a=x.client(),admin=x.client(true);
+ const path=await create(a),id=path.split("/").at(-1),ad="/admin/orders/"+id;
+ await a.get(path);
+ await a.post(path+"/receipt",{reference:"DEMO-HOLD98",observedToman:"1"});
+ assert.equal(x.state.orders[id].status,"manual_review");
+ const adminView=await admin.get("/admin");
+ assert.ok(!adminView.html.includes(ad+"/approve"));
+ assert.equal((await admin.post(ad+"/approve",{reference:"DEMO-HOLD98",observedToman:unit,note:"نمونه"})).status,409);
+ assert.equal(x.state.orders[id].status,"manual_review");
 });
