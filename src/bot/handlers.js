@@ -1,3 +1,7 @@
+import { showAdminDossier, handleAdminDossierCallback, handleAdminDossierMessage } from "./admin-dossier.js";
+import { adminTicketCallback, adminTicketMessage } from "./admin-tickets-ui.js";
+import { handleSandboxAdminQuickUI } from "./admin-quick-ui.js";
+import { confirmSandboxDelivery, sendTrackedReceipt, syntheticDeliveryCodes, recordSandboxCodeCreation } from "./order-delivery-evidence.js";
 import { calculateGrossMarginPriceMinor, marginBpsToPercent, parseMarginPercentToBps } from "../core/pricing.js";
 import { resolveAppMode } from "../core/mode.js";
 import { SANDBOX_PRODUCTS, createSandboxOrder, createSandboxDelivery } from "../core/sandbox.js";
@@ -608,9 +612,11 @@ async function deliverManualOrder(env, chatId, adminId, text) {
       return sendMessage(env,chatId,"این سفارش دستی آزمایشی معتبر نیست.");
     if (delivery !== "TEST") return sendMessage(env,chatId,"برای تحویل آزمایشی از /deliverorder ORDER_ID|TEST استفاده کن؛ اطلاعات واقعی نفرست.");
     const code = createSandboxDelivery(orderId,1);
+    const createdAt = nowIso();
     const changed = await env.DB.prepare(`UPDATE orders SET status='delivered',delivered_products_json=?1,updated_at=?2
-      WHERE id=?3 AND environment='sandbox' AND status='manual_pending'`).bind(JSON.stringify(code),nowIso(),orderId).run();
+      WHERE id=?3 AND environment='sandbox' AND status='manual_pending'`).bind(JSON.stringify(code),createdAt,orderId).run();
     if (!Number(changed.meta?.changes || 0)) return sendMessage(env,chatId,"تحویل قبلاً ثبت شده است.");
+    await recordSandboxCodeCreation(env,{...order,status:"delivered",updated_at:createdAt});
     await writeAudit(env.DB,adminId,"order.manual.delivered","order",orderId);
     await stageSandboxNotice(env,{kind:"delivery",eventKey:orderId});
     return sendMessage(env,chatId,"کد ساختگی در رسید خصوصی مشتری ثبت شد؛ هیچ پیامی ارسال نشد.");
@@ -738,7 +744,7 @@ function sandboxCodes(order) {
 async function sandboxReceiptOrder(env, orderId, userId) {
   if (resolveAppMode(env) !== "sandbox" || !sandboxOrderId(orderId)) return null;
   return env.DB.prepare(
-    `SELECT id, service_id, quantity, sale_price_minor, status, price_snapshot_json, delivered_products_json
+    `SELECT id, telegram_id, service_id, quantity, sale_price_minor, status, price_snapshot_json, delivered_products_json, updated_at
      FROM orders WHERE id = ?1 AND telegram_id = ?2 AND environment = 'sandbox'`
   ).bind(orderId, String(userId)).first();
 }
@@ -812,12 +818,22 @@ async function handleCallback(env, query) {
     },
     onRefunded:o=>maybeReverseSandboxReferral(env,awardIds(o))
   })) return;
+  if (fullSandbox(env) && await handleAdminDossierCallback(env,query)) return;
   await answerCallbackQuery(env, query.id).catch(() => {});
   if (data.startsWith("admin:") && !privateOwner) return;
   if (fullSandbox(env)) {
+    if (await adminTicketCallback(env,query)) return;
+    if (await handleSandboxAdminQuickUI(env,query)) return;
+    if (data.startsWith("dack:")) {
+      if (!privateOwner) return;
+      const ok = await confirmSandboxDelivery(env,data.slice(5),userId);
+      return sendMessage(env,chatId,ok ? "✅ تأییدت ثبت شد. کد آزمایشی را گرفتی." : "تأیید دریافت ثبت نشد. رسید را دوباره از «سفارش‌های من» باز کن.");
+    }
     if (await packageSupportCallback(env,query)) return;
     if (data.startsWith("pkgadm:")) {
-      if (privateOwner) await showPackageAdmin(env,chatId,userId,data.slice(7),adminDeps(env,chatId,userId));
+      if (privateOwner && !await showAdminDossier(env,chatId,userId,data.slice(7))) {
+        await showPackageAdmin(env,chatId,userId,data.slice(7),adminDeps(env,chatId,userId));
+      }
       return;
     }
     if (data.startsWith("catx:")) {
@@ -831,7 +847,9 @@ async function handleCallback(env, query) {
       if (!order) return sendMessage(env,chatId,"سفارش دستی آزمایشی پیدا نشد.");
       let title = "سفارش دستی";
       try { title = plainText(JSON.parse(order.price_snapshot_json)?.title,96) || title; } catch {}
-      return sendMessage(env,chatId,sandboxReceipt(order,title,sandboxCodes(order)));
+      const codes = syntheticDeliveryCodes(order);
+      return sendTrackedReceipt(env,chatId,order,sandboxReceipt(order,title,codes),
+        {inline_keyboard:[[{text:"‹ سفارش‌های من",callback_data:"orders:list"}]]},codes);
     }
     if (privateOwner && /^wallet:[0-9]{1,6}$/.test(data)) return showSandboxWallet(env,chatId,userId,Number(data.slice(7)));
     if (privateOwner && /^orders:page:[0-9]{1,6}$/.test(data)) return showOwnOrders(env,chatId,userId,Number(data.slice(12)));
@@ -865,28 +883,34 @@ async function handleCallback(env, query) {
     if (!order) return sendMessage(env, chatId, "سفارش آزمایشی پیدا نشد.");
 
     if (data.startsWith("receipt:")) {
+      const codes = syntheticDeliveryCodes(order);
+      if (fullSandbox(env)) return sendTrackedReceipt(env,chatId,order,sandboxReceipt(order,sandboxProductName(order),codes),sandboxOrderActions(order),codes);
       return sendMessage(env, chatId, sandboxReceipt(order, sandboxProductName(order), sandboxCodes(order)), {
         reply_markup: sandboxOrderActions(order)
       });
     }
 
     const delivery = failed ? null : createSandboxDelivery(orderId, order.quantity);
+    const finishedAt = nowIso();
     const result = await env.DB.prepare(
       `UPDATE orders SET status = ?1, delivered_products_json = ?2, updated_at = ?3
        WHERE id = ?4 AND telegram_id = ?5 AND environment = 'sandbox'
        AND status = 'sandbox_awaiting_test_payment'`
     ).bind(
       failed ? "sandbox_payment_failed" : "delivered",
-      delivery === null ? null : JSON.stringify(delivery), nowIso(), orderId, String(userId)
+      delivery === null ? null : JSON.stringify(delivery), finishedAt, orderId, String(userId)
     ).run();
     if (!Number(result.meta?.changes || 0)) {
       return sendMessage(env, chatId, "نتیجهٔ این سفارش آزمایشی قبلاً ثبت شده است.", {
         reply_markup: { inline_keyboard: [[{ text: "🧾 دیدن رسید", callback_data: `receipt:${orderId}` }]] }
       });
     }
-    const finalOrder = { ...order, status: failed ? "sandbox_payment_failed" : "delivered" };
+    const finalOrder = { ...order, updated_at:finishedAt, status: failed ? "sandbox_payment_failed" : "delivered" };
+    if(!failed && fullSandbox(env)) await recordSandboxCodeCreation(env,finalOrder);
     const receipt = sandboxReceipt(finalOrder, sandboxProductName(order), delivery ?? []);
-    const reply = await sendMessage(env, chatId, receipt, { reply_markup: sandboxOrderActions(finalOrder) });
+    const reply = fullSandbox(env) ?
+      await sendTrackedReceipt(env,chatId,finalOrder,receipt,sandboxOrderActions(finalOrder),delivery??[]) :
+      await sendMessage(env,chatId,receipt,{reply_markup:sandboxOrderActions(finalOrder)});
     if (failed) return reply;
     if (fullSandbox(env)) {
       await stageSandboxNotice(env,{kind:"delivery",eventKey:orderId});
@@ -955,6 +979,8 @@ async function handleMessage(env, message) {
 
   if (text === "/start" || text === "/start nexora" || invite) return showWelcome(env, chatId);
   if (fullSandbox(env)) {
+    if (await adminTicketMessage(env,message)) return;
+    if (await handleAdminDossierMessage(env,message)) return;
     if (await packageAdminCommand(env,message,adminDeps(env,chatId,user.id))) return;
     if (await packageSupportMessage(env,message)) return;
     if (/^\/search(?:@[A-Za-z0-9_]+)?(?:\s|$)/u.test(text)) {

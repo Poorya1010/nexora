@@ -1,3 +1,4 @@
+import { sendTrackedReceipt, syntheticDeliveryCodes, recordSandboxCodeCreation } from "./order-delivery-evidence.js";
 import { BRAND,countFa } from "./brand.js";
 import { plainText } from "./catalog-view.js";
 import { createSandboxDelivery } from "../core/sandbox.js";
@@ -46,21 +47,21 @@ export async function renderSandboxStarsOrder(env,chatId,initial){
   if(!initial||!on(env)||!user(chatId)||String(chatId)!==initial.telegram_id||!id.test(initial.id)||initial.environment!=="sandbox"||initial.currency!=="XTR")return;
   const o=await refresh(env,initial);
   if(!o)return;
-  let name=o.service_id,codes=[];
+  let name=o.service_id;
   try{name=JSON.parse(o.price_snapshot_json)?.product_name||name;}catch{}
-  if(o.status==="delivered"){try{codes=(JSON.parse(o.delivered_products_json)||[]).filter(x=>typeof x==="string"&&/^NEXORA-TEST-[0-9a-f]{6}-\d+$/.test(x)).slice(0,10);}catch{}}
+  const codes=syntheticDeliveryCodes(o);
   const keys=o.status===PENDING?[
     [{text:"✅ شبیه‌سازی پرداخت موفق",callback_data:"pstars:ok:"+o.id,style:"success"}],
     [{text:"✖️ شبیه‌سازی پرداخت ناموفق",callback_data:"pstars:fail:"+o.id,style:"danger"}]
   ]:[];
   keys.push([{text:"📦 سفارش‌های من",callback_data:"orders:list"},{text:"🎫 پشتیبانی",callback_data:"support:open:payment"}]);
-  return sendMessage(env,chatId,[
+  return sendTrackedReceipt(env,chatId,o,[
     "✦ "+BRAND+" | فاکتور و رسید آزمایشی Stars","📦 "+plainText(name,96),
     "📊 وضعیت: "+(labels[o.status]||"در حال پیگیری"),"🔢 تعداد: "+countFa(o.quantity),
     "⭐ مبلغ: "+countFa(o.sale_price_minor)+" Stars شبیه‌سازی‌شده","🧾 کد پیگیری: "+o.id,
     ...(o.status===PENDING?["⏳ اعتبار فاکتور: ۱۵ دقیقه"]:[]),
     ...(codes.length?["","🔑 کدهای تحویل آزمایشی:",...codes]:[]),"","🧪 هیچ Stars واقعی جابه‌جا نشده و خریدی از تأمین‌کننده ثبت نشده است."
-  ].join("\n"),{reply_markup:{inline_keyboard:keys}});
+  ].join("\n"),{inline_keyboard:keys},codes);
 }
 async function settle(env,o,success){
   const payStatus=success?PAID:FAILED, orderStatus=success?"delivered":FAILED;
@@ -125,7 +126,9 @@ export async function handleSandboxStarsCallback(env,q,{preCheckout,onDelivered,
       try{allowed=await preCheckout?.(o);}catch{}
       if(allowed!==true){await sendMessage(env,c.id,typeof allowed==="string"?allowed:"پرداخت آزمایشی فعلاً در دسترس نیست؛ فاکتور تغییر نکرد.");return true;}
     }
-    o=(await settle(env,o,action==="ok")).order;
+    const settled=await settle(env,o,action==="ok");
+    o=settled.order;
+    if(settled.changed&&o?.status==="delivered") await recordSandboxCodeCreation(env,o);
   }
   // Hooks can run again after an interrupted webhook; their storage is idempotent.
   if(o?.status==="delivered"&&action==="ok"&&onDelivered)await onDelivered(o);
