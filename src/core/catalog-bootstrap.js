@@ -1,3 +1,5 @@
+import {readFreshLivePagluCatalog} from "./live-paglu-catalog.js";
+
 const HOOK = "https://nexora-catalog.pooryarezazadeh1.workers.dev/telegram/webhook";
 const SETUP = new URL("/_ops/catalog-connect", HOOK).href;
 const KEY = /^(\d{13})\.([a-f0-9]{64})$/;
@@ -45,7 +47,7 @@ export async function connectCatalog(req,e,{cfg,now,fetchImpl,checkSupplier}){
     // Run the same read-only catalogue request from the deployed Worker, without enabling user-facing responses.
     step="supplier_catalog";
     const supplier=await checkSupplier();
-    if(supplier!==true&&supplier?.ok!==true){
+    if(supplier?.ok!==true){
       const code=({CATALOG_NOT_CONFIGURED:"supplier_key_config",CATALOG_AUTH_REJECTED:"supplier_http_401",
         CATALOG_ACCESS_DENIED:"supplier_http_403",CATALOG_RATE_LIMIT:"supplier_rate_limited",
         CATALOG_REDIRECT:"supplier_redirect_refused",CATALOG_TIMEOUT:"supplier_timeout",
@@ -53,6 +55,9 @@ export async function connectCatalog(req,e,{cfg,now,fetchImpl,checkSupplier}){
         CATALOG_INVALID:"supplier_unexpected_catalog"})[supplier?.reason];
       return response(424,typeof code==="string"?code:"supplier_catalog_unverified");
     }
+    const items=readFreshLivePagluCatalog(supplier.snapshot,now());
+    if(!items) return response(424,"supplier_catalog_unverified");
+    if(!items.some(p=>Number.isSafeInteger(p.stock)&&p.stock>0)) return response(424,"supplier_no_positive_stock");
     if(Number(key[1])<=now()) return response(409,"setup_expired");
     if(old.url===HOOK) return response(200,"webhook_already_matches");
     step="telegram_register";
