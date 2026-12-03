@@ -20,29 +20,41 @@ export async function connectCatalog(req,e,{cfg,now,fetchImpl,checkSupplier}){
   if(!cfg.configured||cfg.username!==SAME_BOT||e.CATALOG_TELEGRAM_WEBHOOK_SECRET===key[2])
     return response(409,"catalog_config_incomplete");
   const prefix="https://api.telegram.org/bot"+e.CATALOG_TELEGRAM_BOT_TOKEN+"/";
+  let step="telegram_identity";
   const call=async (method,body={})=>{
     const r=await fetchImpl(prefix+method,{method:"POST",redirect:"error",signal:AbortSignal.timeout(6000),
       headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
     const j=await r.json();
-    if(!r.ok||j?.ok!==true)throw new Error("telegram_rejected");
+    if(!r.ok||j?.ok!==true){
+      const code=Number(j?.error_code??r.status);
+      const kind=code===401?"unauthorized":code===404?"not_found":code===429?"rate_limited":"rejected";
+      throw new Error(kind);
+    }
     return j.result;
   };
   try {
     const who=await call("getMe");
     if(who?.is_bot!==true||String(who.username).toLowerCase()!==SAME_BOT) return response(409,"wrong_bot");
+    step="telegram_existing_webhook";
     const old=await call("getWebhookInfo");
     if(typeof old?.url!=="string") return response(502,"telegram_check_failed");
     if(old.url&&old.url!==HOOK) return response(409,"different_webhook_already_set");
     // Run the same read-only catalogue request from the deployed Worker, without enabling user-facing responses.
+    step="supplier_catalog";
     if(!await checkSupplier()) return response(424,"supplier_catalog_unverified");
     if(Number(key[1])<=now()) return response(409,"setup_expired");
     if(old.url===HOOK) return response(200,"webhook_already_matches");
+    step="telegram_register";
     const set=await call("setWebhook",{url:HOOK,secret_token:e.CATALOG_TELEGRAM_WEBHOOK_SECRET,
       allowed_updates:["message","callback_query"],drop_pending_updates:false});
     if(set!==true) return response(502,"telegram_set_unconfirmed");
+    step="telegram_verify";
     const confirm=await call("getWebhookInfo");
     return confirm?.url===HOOK?response(200,"webhook_verified"):response(502,"telegram_set_unconfirmed");
-  } catch {
-    return response(502,"provider_check_failed");
+  } catch (error) {
+    // All values here are codes we own; do not reflect a provider's body, exception or request URL.
+    const known=["unauthorized","not_found","rate_limited","rejected"];
+    const kind=known.includes(error?.message)?error.message:error?.name==="TimeoutError"?"timeout":"request_failed";
+    return response(502,step+"_"+kind);
   }
 }
