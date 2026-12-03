@@ -48,12 +48,15 @@ export async function fetchLivePagluCatalog(e={}, {fetchImpl,reserveSlot,now=Dat
   try{
     const t=now(),key=e.LIVE_PAGLU_READONLY_API_KEY;
     const res=await fetchImpl(ENDPOINT,{method:"GET",redirect:"manual",headers:{Accept:"application/json","Cache-Control":"no-cache","X-API-Key":key},signal:AbortSignal.timeout(DEADLINE)});
-    if(res?.status!==200||res.redirected||(res.url&&res.url!==ENDPOINT))return nope(res?.status===429?"CATALOG_RATE_LIMIT":"CATALOG_UNAVAILABLE");
+    if(!res)return nope("CATALOG_UNREACHABLE");
+    const status=res.status;
+    if(res.redirected||(status>=300&&status<400)||(res.url&&res.url!==ENDPOINT))return nope("CATALOG_REDIRECT");
+    if(status!==200)return nope(({401:"CATALOG_AUTH_REJECTED",403:"CATALOG_ACCESS_DENIED",429:"CATALOG_RATE_LIMIT"})[status]??(status>=500?"CATALOG_PROVIDER_ERROR":"CATALOG_UNAVAILABLE"));
     const rows=products(await boundedJSON(res),key),observedAt=now();
     if(!rows||!recent(t,observedAt,DEADLINE))return nope("CATALOG_INVALID");
     const snapshot=Object.freeze({kind:"live_public_catalog",observedAt,products:rows,payable:false});
     proofs.add(snapshot);
     return {ok:true,snapshot,readiness};
-  }catch{return nope("CATALOG_UNREACHABLE");}
+  }catch(error){return nope(["TimeoutError","AbortError"].includes(error?.name)?"CATALOG_TIMEOUT":"CATALOG_UNREACHABLE");}
 }
 export const readFreshLivePagluCatalog=(s,now=Date.now())=>proofs.has(s)&&recent(s.observedAt,now,TTL)?s.products:null;

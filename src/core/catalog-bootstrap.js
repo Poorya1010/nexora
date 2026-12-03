@@ -44,7 +44,15 @@ export async function connectCatalog(req,e,{cfg,now,fetchImpl,checkSupplier}){
     if(old.url&&old.url!==HOOK) return response(409,"different_webhook_already_set");
     // Run the same read-only catalogue request from the deployed Worker, without enabling user-facing responses.
     step="supplier_catalog";
-    if(!await checkSupplier()) return response(424,"supplier_catalog_unverified");
+    const supplier=await checkSupplier();
+    if(supplier!==true&&supplier?.ok!==true){
+      const code=({CATALOG_NOT_CONFIGURED:"supplier_key_config",CATALOG_AUTH_REJECTED:"supplier_http_401",
+        CATALOG_ACCESS_DENIED:"supplier_http_403",CATALOG_RATE_LIMIT:"supplier_rate_limited",
+        CATALOG_REDIRECT:"supplier_redirect_refused",CATALOG_TIMEOUT:"supplier_timeout",
+        CATALOG_PROVIDER_ERROR:"supplier_server_error",CATALOG_UNREACHABLE:"supplier_network_error",
+        CATALOG_INVALID:"supplier_unexpected_catalog"})[supplier?.reason];
+      return response(424,typeof code==="string"?code:"supplier_catalog_unverified");
+    }
     if(Number(key[1])<=now()) return response(409,"setup_expired");
     if(old.url===HOOK) return response(200,"webhook_already_matches");
     step="telegram_register";
