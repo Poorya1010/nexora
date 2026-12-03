@@ -149,9 +149,8 @@ test("sandbox purchase uses the Telegram entry point, freezes price, and never c
   await callback("admin:alertpreview", 2, group);
   await callback("admin:alertpreview", 2, chat(1));
   await message("/alertpreview", 1, group);
-  mode = "live";
-  await callback("admin:alertpreview", 2);
-  await message("/alertpreview", 1);
+  const legacy=await worker.fetch(new Request("https://mock.invalid/telegram/webhook",{method:"POST"}),{APP_MODE:"live",LIVE_MODE_APPROVED:"YES"});
+  assert.equal(legacy.status,503);
   assert.equal(sent.length, sentBeforeRestrictedCases);
   assert.equal(orders().length, 3);
   assert.equal(sent.filter(item => item.chat_id === alertsChat).length, 1, "preview never posts to configured destination");
