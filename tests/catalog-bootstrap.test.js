@@ -1,0 +1,47 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {connectCatalog} from "../src/core/catalog-bootstrap.js";
+const HOOK="https://nexora-catalog.pooryarezazadeh1.workers.dev/telegram/webhook";
+const NOW=1798000000000,key="a".repeat(64), secret="b".repeat(43), token="catalog-fixture-token";
+async function run({auth=key,expires=NOW+60000,method="POST",host=new URL(HOOK).origin,
+  existing="",name="NexoraShop1Bot",supplier=true,mode="catalog"}={}){
+  const calls=[];
+  let webhook=existing;
+  const req=new Request(host+"/_ops/catalog-connect",{method,headers:{Authorization:"Bearer "+auth}});
+  const r=await connectCatalog(req,{APP_MODE:mode,CATALOG_BOOTSTRAP_KEY:expires+"."+key,
+    CATALOG_TELEGRAM_BOT_TOKEN:token,CATALOG_TELEGRAM_WEBHOOK_SECRET:secret},{
+    cfg:{configured:true,username:"nexorashop1bot"},now:()=>NOW,
+    checkSupplier:async()=>{calls.push("supplier");return supplier;},
+    fetchImpl:async(url,options)=>{
+      const m=url.slice(url.lastIndexOf("/")+1);
+      assert.equal(url,"https://api.telegram.org/bot"+token+"/"+m);
+      assert.equal(options.redirect,"error");assert.equal(options.method,"POST");
+      calls.push(m);
+      if(m==="getMe")return Response.json({ok:true,result:{is_bot:true,username:name}});
+      if(m==="getWebhookInfo")return Response.json({ok:true,result:{url:webhook}});
+      assert.equal(m,"setWebhook");
+      assert.deepEqual(JSON.parse(options.body),{url:HOOK,secret_token:secret,allowed_updates:["message","callback_query"],drop_pending_updates:false});
+      webhook=HOOK;
+      return Response.json({ok:true,result:true});
+    }
+  });
+  const result=await r.text();
+  assert.ok(!result.includes(token)&&!result.includes(secret)&&!result.includes(key));
+  return {status:r.status,state:JSON.parse(result).state,calls};
+}
+test("mobile setup is invisible and makes no requests without a valid matching temporary secret and exact host",async()=>{
+  for(const p of [{auth:"no"},{expires:NOW},{expires:NOW+25*60000},{host:"https://preview.invalid"},{method:"GET"},{mode:"sandbox"}]){
+    assert.deepEqual(await run(p),{status:404,state:"not_found",calls:[]});
+  }
+});
+test("mobile setup does not overwrite external hooks, use a test bot, or enable an unavailable supplier",async()=>{
+  for(const p of [{existing:"https://other.invalid/example"},{name:"NexoraTestBot"},{supplier:false}]){
+    const res=await run(p);
+    assert.ok(res.status>=400);
+    assert.ok(!res.calls.includes("setWebhook"));
+  }
+});
+test("mobile setup connects only the catalog bot after supplier validation and is idempotent",async()=>{
+  assert.deepEqual(await run(),{status:200,state:"webhook_verified",calls:["getMe","getWebhookInfo","supplier","setWebhook","getWebhookInfo"]});
+  assert.deepEqual(await run({existing:HOOK}),{status:200,state:"webhook_already_matches",calls:["getMe","getWebhookInfo","supplier"]});
+});

@@ -1,5 +1,6 @@
 import { fetchLivePagluCatalog,livePagluCatalogReadiness,readFreshLivePagluCatalog } from "./core/live-paglu-catalog.js";
 import { answerCallbackQuery,getMe,sendMessage } from "./integrations/telegram.js";
+import { connectCatalog } from "./core/catalog-bootstrap.js";
 import { countFa } from "./bot/brand.js";
 
 const route="/telegram/webhook";
@@ -85,6 +86,10 @@ export function createCatalogWorker({catalogFetch=fetchLivePagluCatalog,now=Date
   return {async fetch(req,e){
     const u=new URL(req.url);
     const enabled=catalogApproval(e), cfg=clientSetup(e);
+    if(u.pathname==="/_ops/catalog-connect")return connectCatalog(req,e,{
+      cfg,now,fetchImpl:globalThis.fetch,
+      checkSupplier:async()=>Boolean(await items({...e,LIVE_CATALOG_PUBLIC_APPROVAL:"YES"}))
+    });
     if(req.method==="GET"&&u.pathname==="/health")return json({
       ok:enabled&&cfg.configured,mode:"catalog_only",catalogApproved:enabled,telegramConfigured:cfg.configured,
       checkoutEnabled:false,realOrdersEnabled:false,withdrawalsEnabled:false
