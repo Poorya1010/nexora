@@ -11,6 +11,16 @@ export const openOrder=(catalog, data, now)=>{
     total,subtotal:total,floorToman:p.floorToman,createdAt:now,expiresAt:now+REVIEW_MS,status:"awaiting_payment",
     testTicket:[],deliveryAttempts:0,deliveryCode:null,receipt:null,notes:[]};
 };
+// Only a previously captured, timely, amount-matched synthetic receipt can
+// leave an operator hold through approval. Late/mismatched receipts still need
+// rejection or a separately designed exception workflow.
+export function canReconcileReceipt(order) {
+  const receipt=order?.receipt;
+  return ["receipt_submitted","manual_review"].includes(order?.status)&&
+    typeof receipt?.ref==="string"&&receiptRef(receipt.ref)&&receipt.amount===order.total&&
+    Number.isSafeInteger(receipt.at)&&Number.isSafeInteger(order.createdAt)&&Number.isSafeInteger(order.expiresAt)&&
+    receipt.at>=order.createdAt&&receipt.at<order.expiresAt;
+}
 export function changeOrder(order, action, f, now, usedRef) {
   const o=structuredClone(order);
   const move=(status)=>{o.status=status;o.updatedAt=now;return o;};
@@ -25,9 +35,9 @@ export function changeOrder(order, action, f, now, usedRef) {
       return move(now>=o.expiresAt||amount!==o.total?"manual_review":"receipt_submitted");
     }
     case "approve":{
-      if(o.status!=="receipt_submitted"||o.receipt?.at>=o.expiresAt||
-         String(f.reference??"").trim().toUpperCase()!==o.receipt?.ref||
-         money(f.observedToman)!==o.total||o.receipt?.amount!==o.total)throw Error("reconcile");
+      if(!canReconcileReceipt(o)||String(f.reference??"").trim().toUpperCase()!==o.receipt.ref||
+         money(f.observedToman)!==o.total||(o.status==="manual_review"&&reason.length<3))throw Error("reconcile");
+      if(reason) o.notes.push(reason);
       o.paidAt=now;
       return fulfill(o,f.scenario,now);
     }

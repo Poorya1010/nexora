@@ -48,6 +48,10 @@ test("dedicated catalog reads Paglu once, displays available/zero/unknown, and c
   assert.match(display.text,/One Month/);assert.match(display.text,/موجود نیست/);assert.match(display.text,/موجودی گزارش نشده/);
   assert.doesNotMatch(JSON.stringify(f.reply),/untrusted.invalid|private-price|fixture-distinct|NEXORA-TEST|شماره کارت/);
   assert.ok(display.reply_markup.inline_keyboard.flat().every(b=>b.callback_data.startsWith("nxc:")));
+  assert.match(display.text,/دو دقیقه/);
+  const replay=display.reply_markup.inline_keyboard.at(-1)[0];
+  assert.equal(replay.text,"نمایش دوباره");
+  await f.webhook({update_id:30,callback_query:{id:"q-replay",data:replay.callback_data,from:{id:1},message:{chat:{id:1,type:"private"}}}});
   assert.deepEqual(f.counts(),[1,1]);
   f.advance(121000);await f.webhook(f.privateMsg(3));assert.deepEqual(f.counts(),[1,2]);
 });

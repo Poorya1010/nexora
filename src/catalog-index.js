@@ -134,8 +134,8 @@ export function createCatalogWorker({catalogFetch=fetchLivePagluCatalog,now=Date
     const nav=[...(i>0?[B("‹ قبلی","nxc:"+(i-1))]:[]),...(i+1<pages?[B("بعدی ›","nxc:"+(i+1))]:[])];
     await sendMessage(botEnv,who.id,[
       "📦 کاتالوگ نکسورا","صفحهٔ "+countFa(i+1)+" از "+countFa(pages),
-      rows.join("\n\n")||"محصول قابل‌نمایش موجود نیست.","مشاهدهٔ محصول و موجودی؛ ثبت سفارش و دریافت وجه هنوز فعال نیست."
-    ].join("\n\n"),{link_preview_options:{is_disabled:true},reply_markup:{inline_keyboard:[...(nav.length?[nav]:[]),[B("↻ تازه‌سازی","nxc:"+i)]]}}).catch(()=>{});
+      rows.join("\n\n")||"محصول قابل‌نمایش موجود نیست.","فهرست ممکن است از بررسیِ حداکثر دو دقیقه پیش نمایش داده شود. ثبت سفارش و دریافت وجه هنوز فعال نیست."
+    ].join("\n\n"),{link_preview_options:{is_disabled:true},reply_markup:{inline_keyboard:[...(nav.length?[nav]:[]),[B("نمایش دوباره","nxc:"+i)]]}}).catch(()=>{});
     return text("ok");
   }};
 }
