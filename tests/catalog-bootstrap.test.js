@@ -50,3 +50,9 @@ test("mobile setup connects only the catalog bot after supplier validation and i
 test("the Telegram bootstrap refuses redirects without following their destination",async()=>{
   assert.deepEqual(await run({redirect:true}),{status:502,state:"telegram_identity_redirect_refused",calls:["getMe"]});
 });
+
+test("Paglu authorization errors are distinguishable without creating a webhook",async()=>{
+  for(const [reason,state] of [["CATALOG_AUTH_REJECTED","supplier_http_401"],["CATALOG_ACCESS_DENIED","supplier_http_403"],["CATALOG_TIMEOUT","supplier_timeout"],["CATALOG_INVALID","supplier_unexpected_catalog"],["fake-private-detail","supplier_catalog_unverified"]]){
+    assert.deepEqual(await run({supplier:{ok:false,reason}}),{status:424,state,calls:["getMe","getWebhookInfo","supplier"]});
+  }
+});
