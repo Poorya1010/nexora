@@ -20,7 +20,7 @@ async function readSummary(env) {
   return env.DB.prepare(`SELECT
     (SELECT COUNT(*) FROM products WHERE environment='sandbox') products,
     (SELECT COUNT(*) FROM orders WHERE environment='sandbox') orders,
-    (SELECT COUNT(*) FROM orders WHERE environment='sandbox' AND status LIKE '%await%') pending,
+    (SELECT COUNT(*) FROM orders WHERE environment='sandbox' AND (status LIKE '%await%' OR status = 'sandbox_stars_pending')) pending,
     (SELECT COUNT(*) FROM tickets WHERE environment='sandbox' AND status!='closed') tickets,
     (SELECT COUNT(*) FROM sandbox_notice_events) notices,
     (SELECT COUNT(*) FROM payments WHERE environment='sandbox' AND currency='XTR' AND status='sandbox_stars_paid') paid_count,
@@ -54,11 +54,14 @@ export async function showPackageAdmin(env, chatId, who, section, deps) {
       await sendReportDocument(env, chatId, col.join(",") + "\n" + col.map(k => Number(s[k]) || 0).join(",") + "\n");
       return true;
     }
-    const buttons = [["📊 گزارش آزمایشی CSV","pkgadm:csv"]];
-    if (isOwner) buttons.push(["🧩 محصولات","pkgadm:products"],["🧾 سفارش‌ها و پرداخت","pkgadm:orders"],
-      ["👤 کاربران","pkgadm:users"],["🎫 تیکت‌ها","admin:tickets"],["📒 ثبت عملیات","pkgadm:audit"],
-      ["⚙️ وضعیت و قیمت‌گذاری","pkgadm:settings"],["📣 قالب اعلان‌ها","pkgadm:notices"]);
-    await sendMessage(env,chatId, `✦ نکسورا | مدیریت آزمایشی\n\nمحصول دستی: ${countFa(s.products)}\nسفارش: ${countFa(s.orders)} | منتظر: ${countFa(s.pending)}\nتیکت باز: ${countFa(s.tickets)}\nپرداخت تأییدشده: ${countFa(s.paid_xtr)} Stars آزمایشی\nبازپرداخت: ${countFa(s.refunded_xtr)} Stars آزمایشی\nسود تخمینی نمونه: ${countFa(s.sale_irr-s.cost_irr)} ریال آزمایشی\nهیچ مبلغی واقعی نیست.`,{reply_markup:keyboard(...buttons)});
+    const cell=(text,callback_data,style)=>({text,callback_data,...(style?{style}:{})});
+    const rows = isOwner ? [
+      [cell("🧾 سفارش‌ها و پرداخت","pkgadm:orders","primary"),cell("👥 کاربران","pkgadm:users","primary")],
+      [cell("🎫 پشتیبانی و تیکت‌ها","admin:tickets","success"),cell("🧩 محصولات","pkgadm:products")],
+      [cell("⚙️ تنظیمات","pkgadm:settings"),cell("📒 ثبت عملیات","pkgadm:audit")],
+      [cell("📣 پیش‌نمایش اعلان‌ها","pkgadm:notices"),cell("📊 گزارش CSV","pkgadm:csv")]
+    ] : [[cell("📊 گزارش آزمایشی CSV","pkgadm:csv")]];
+    await sendMessage(env,chatId, `✦ نکسورا | مدیریت آزمایشی\n\n🧾 سفارش: ${countFa(s.orders)} | در انتظار: ${countFa(s.pending)}\n🎫 تیکت باز: ${countFa(s.tickets)}\n⭐ پرداخت تأییدشده: ${countFa(s.paid_xtr)} | برگشتی: ${countFa(s.refunded_xtr)}\n📦 محصول دستی: ${countFa(s.products)}\nسود تخمینی نمونه: ${countFa(s.sale_irr-s.cost_irr)} ریال آزمایشی\n\nهیچ مبلغی واقعی نیست.`,{reply_markup:{inline_keyboard:rows}});
     return true;
   }
   if (section === "settings") {
