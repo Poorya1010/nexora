@@ -38,7 +38,7 @@ test("Worker makes only a fixed-host, credentialless GET and returns a genuinely
       assert.equal(url,endpoint);
       assert.equal(options.method,"GET");
       assert.equal(options.credentials,"omit");
-      assert.equal(options.redirect,"error");
+      assert.equal(options.redirect,"manual");
       assert.deepEqual(options.headers,{Accept:"application/json","Cache-Control":"no-cache"});
       assert.equal(options.body,undefined);
       assert.equal(typeof options.signal.aborted,"boolean");
@@ -61,6 +61,7 @@ test("requested Nobitex never falls back to synthetic on errors, ambiguity, futu
   await assert.rejects(attempt(async()=>new Response("PRIVATE BODY", {status:200})),error("TRANSFER_RATE_INVALID_RESPONSE"));
   await assert.rejects(attempt(async()=>new Response("PRIVATE BODY", {status:403})), e=>e.code==="TRANSFER_RATE_HTTP"&&e.httpStatus===403&&!e.message.includes("PRIVATE"));
   await assert.rejects(attempt(async()=>({status:200,redirected:true,url:"https://evil.invalid"})),error("TRANSFER_RATE_REDIRECT"));
+  await assert.rejects(attempt(async()=>new Response(null,{status:302,headers:{Location:"https://elsewhere.invalid"}})),error("TRANSFER_RATE_REDIRECT"));
   await assert.rejects(attempt(async()=>{throw new Error("SENSITIVE ERROR");}), e=>e.code==="TRANSFER_RATE_NETWORK"&&!e.message.includes("SENSITIVE"));
   await assert.rejects(attempt(async()=>json(book,{headers:{"content-length":"131073"}})),error("TRANSFER_RATE_PAYLOAD_TOO_LARGE"));
   await assert.rejects(attempt(async()=>new Response(" ".repeat(131073),{headers:{"content-type":"application/json"}})),error("TRANSFER_RATE_PAYLOAD_TOO_LARGE"));

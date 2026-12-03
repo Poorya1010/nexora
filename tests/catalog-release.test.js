@@ -9,7 +9,7 @@ const env={APP_MODE:"catalog",LIVE_CATALOG_PUBLIC_APPROVAL:"YES",
   CATALOG_TELEGRAM_WEBHOOK_SECRET:"fixture-webhook-secret-example",CATALOG_TELEGRAM_USERNAME:"NexoraCatalogBot"};
 
 function testSetup(t,extras={}){
-  let now=N,items=0,me=0,reply=[];
+  let now=N,items=0,me=0,fx=0,reply=[];
   const e={...env,...extras};
   t.mock.method(globalThis,"fetch",async (u,o)=>{
     const x=new URL(u);
@@ -24,6 +24,13 @@ function testSetup(t,extras={}){
         {service_id:"reflected",name:e.LIVE_PAGLU_READONLY_API_KEY,available_stock:200}
       ]});
     }
+    if(x.hostname==="apiv2.nobitex.ir"){
+      fx++;
+      assert.equal(x.pathname,"/v3/orderbook/USDTIRT");
+      assert.equal(o.method,"GET");assert.equal(o.redirect,"manual");assert.equal(o.credentials,"omit");
+      assert.deepEqual(Object.keys(o.headers).sort(),["Accept","Cache-Control"]);
+      return Response.json({status:"ok",lastUpdate:now-(e.nobitexAge??0),asks:[["1431005","1"]],bids:[]});
+    }
     assert.equal(x.hostname,"api.telegram.org");
     assert.ok(x.pathname.startsWith("/bot"+env.CATALOG_TELEGRAM_BOT_TOKEN+"/"));
     const method=x.pathname.split("/").at(-1);
@@ -35,7 +42,7 @@ function testSetup(t,extras={}){
   const w=createCatalogWorker({now:()=>now});
   const webhook=(update,{override=e,auth=e.CATALOG_TELEGRAM_WEBHOOK_SECRET}={})=>w.fetch(new Request("https://catalog.invalid/telegram/webhook",{method:"POST",headers:{"X-Telegram-Bot-Api-Secret-Token":auth},body:JSON.stringify(update)}),override);
   const privateMsg=(id,text="/catalog",chat={id:1,type:"private"})=>({update_id:id,message:{text,chat,from:{id:1}}});
-  return {e,w,webhook,privateMsg,reply,counts:()=>[me,items],advance:x=>{now+=x;}};
+  return {e,w,webhook,privateMsg,reply,fxCount:()=>fx,counts:()=>[me,items],advance:x=>{now+=x;}};
 }
 test("dedicated catalog reads Paglu once, displays available/zero/unknown, and cannot order",async t=>{
   const f=testSetup(t);
@@ -80,4 +87,30 @@ test("inventory authorization rejects fake/stale snapshots, supplier errors and 
   assert.equal(b.ok,true);
   assert.equal(readFreshLivePagluCatalog(b.snapshot,N+121000),null);
   assert.equal(readFreshLivePagluCatalog({...b.snapshot},N),null);
+});
+
+test("operator-only status checks Paglu and public Nobitex without credentials or checkout",async t=>{
+  const f=testSetup(t,{CATALOG_OPERATOR_TELEGRAM_ID:"1",CATALOG_NOBITEX_READONLY:"YES",CATALOG_NOBITEX_ORDERBOOK_UNIT:"IRR"});
+  const outsider=f.privateMsg(1,"/catalogstatus",{id:2,type:"private"}); outsider.message.from.id=2;
+  await f.webhook(outsider);
+  await f.webhook(f.privateMsg(2,"/catalogstatus",{id:-123,type:"supergroup"}));
+  assert.deepEqual(f.counts(),[0,0]);assert.equal(f.fxCount(),0);assert.equal(f.reply.length,0);
+  await f.webhook(f.privateMsg(3,"/admin"));
+  assert.match(f.reply[0].text,/پنل مدیریت نکسورا/);assert.equal(f.reply[0].protect_content,true);
+  assert.equal(f.fxCount(),0);
+  await f.webhook({update_id:4,callback_query:{id:"owner-status",from:{id:1},message:{chat:{id:1,type:"private"}},data:"nxa:status"}});
+  assert.equal(f.fxCount(),1);assert.deepEqual(f.counts(),[1,1]);
+  assert.match(f.reply[1].text,/۱۴۳٬۱۰۰٫۵ تومان/);assert.match(f.reply[1].text,/با موجودی مثبت/);
+  assert.equal(f.reply[1].protect_content,true);
+  assert.doesNotMatch(JSON.stringify(f.reply),/fixture-distinct|private-price|شماره کارت/);
+  await f.webhook(f.privateMsg(5,"/catalogstatus"));
+  assert.equal(f.fxCount(),1);
+});
+test("status checks stay read-only and fail closed for absent units and stale data",async t=>{
+  const f=testSetup(t,{CATALOG_OPERATOR_TELEGRAM_ID:"1",CATALOG_NOBITEX_READONLY:"YES",nobitexAge:130000});
+  await f.webhook(f.privateMsg(1,"/catalogstatus"));
+  assert.equal(f.fxCount(),0);assert.match(f.reply[0].text,/هنوز تنظیم نشده/);
+  await f.webhook(f.privateMsg(2,"/catalogstatus"),{override:{...f.e,CATALOG_NOBITEX_ORDERBOOK_UNIT:"IRR"}});
+  assert.equal(f.fxCount(),1);assert.match(f.reply[1].text,/نرخ تازه تأیید نشد/);
+  assert.doesNotMatch(f.reply[1].text,/۱۴۳٬۱۰۰/);
 });

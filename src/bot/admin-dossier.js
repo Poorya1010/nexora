@@ -1,10 +1,12 @@
 import { phase7Sandbox } from "./phase7-stockout.js";
+import { sandboxTransferEnabled } from "./transfer-checkout.js";
 import { sendMessage,answerCallbackQuery } from "../integrations/telegram.js";
 import { plainText } from "./catalog-view.js";
 import { countFa } from "./brand.js";
 import { readDeliveryEvidence,syntheticDeliveryCodes } from "./order-delivery-evidence.js";
 
 const ORDER=/^(stars|sandbox|manual)_[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const TRANSFER_ORDER=/^transfer_[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const USER=/^[1-9]\d{0,15}$/, size=6;
 const digits=v=>String(v??"").replace(/[۰-۹٠-٩]/gu,c=>String(c.charCodeAt(0)-(c>="۰"?0x6f0:0x660)));
 const isOwner=(env,u,chat)=>env.APP_MODE==="sandbox"&&env.SANDBOX_FULL_PACKAGE==="YES"&&USER.test(String(u))&&
@@ -52,6 +54,16 @@ async function showUsers(e,c,u,page=0) {
     ...pageNav(page,rows,p=>"dos:users:"+p),[b("🔎 جست‌وجو","dos:find"),...(term?[b("پاک‌کردن فیلتر","dos:clear")]:[])],[home]
   ]);
 }
+async function transferSummary(env, userId) {
+  // Transfer checkout has its own sandbox-only tables. Never read them while
+  // the feature is off or trust a review owned by a different Telegram user.
+  if (!sandboxTransferEnabled(env)) return null;
+  return env.DB.prepare(`SELECT COUNT(*) AS order_count,
+    (SELECT o.id FROM sandbox_transfer_orders o
+      JOIN sandbox_transfer_reviews r ON r.order_id=o.id AND r.user_id=o.telegram_id
+      WHERE o.telegram_id=?1 ORDER BY o.created_at DESC,o.id DESC LIMIT 1) AS latest_review
+    FROM sandbox_transfer_orders WHERE telegram_id=?1`).bind(userId).first();
+}
 async function showUser(e,c,id) {
   if(!USER.test(id))return;
   const u=await e.DB.prepare(`SELECT u.*,
@@ -62,10 +74,15 @@ async function showUser(e,c,id) {
   if(!u)return send(e,c,"پروندهٔ کاربر پیدا نشد.",[[users]]);
   const lastTicket = phase7Sandbox(e) ? await e.DB.prepare("SELECT id FROM tickets WHERE telegram_id=?1 AND environment='sandbox' ORDER BY updated_at DESC LIMIT 1").bind(id).first() : null;
   const more = phase7Sandbox(e) ? [[b("💰 اعتبار کاربر","w7:user:"+id),...(lastTicket&&/^[a-f0-9-]{36}$/.test(lastTicket.id)?[b("🎫 آخرین تیکت","at:view:"+lastTicket.id)]:[])]] : [];
+  const transfer = await transferSummary(e,id);
+  const review = TRANSFER_ORDER.test(transfer?.latest_review ?? "")
+    ? [[b("🧪 بررسی آخرین فاکتور تومانی","trx:review:"+transfer.latest_review)]] : [];
   await send(e,c,["👤 پروندهٔ کاربر آزمایشی","نام: "+name(u),"شناسهٔ تلگرام: "+id,"نام کاربری: "+(/^[a-zA-Z0-9_]{1,32}$/.test(u.username||"")?"@"+u.username:"ثبت نشده"),
     "وضعیت: "+labelFor(u.status),"ثبت کاربر: "+time(u.created_at),"آخرین تغییر پرونده: "+time(u.updated_at),
-    "سفارش: "+countFa(u.orders_n)+" | تحویل ثبت‌شده: "+countFa(u.delivered_n)+" | تیکت: "+countFa(u.tickets_n)].join("\n"),
-    [[b("🧾 سفارش‌های این کاربر","dos:userorders:"+id+":0")],...more,[users,home]]);
+    (transfer?"سایر سفارش‌های آزمایشی: ":"سفارش: ")+countFa(u.orders_n)+" | تحویل ثبت‌شده: "+countFa(u.delivered_n)+" | تیکت: "+countFa(u.tickets_n),
+    ...(transfer?["فاکتور تومانی آزمایشی: "+countFa(transfer.order_count)]:[])].join("\n"),
+    [[b(transfer?"🧾 سایر سفارش‌های این کاربر":"🧾 سفارش‌های این کاربر","dos:userorders:"+id+":0")],...review,...more,[users,home]]);
+
 }
 const filters={
   all:["همه","1"],wait:["در انتظار","status IN ('sandbox_stars_pending','sandbox_awaiting_test_payment','awaiting_payment','awaiting_review','pending','manual_pending')"],
