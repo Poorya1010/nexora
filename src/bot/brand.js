@@ -15,28 +15,46 @@ export function welcomeText(mode) {
 }
 
 export function previewDeliveryNotice() {
-  // Do not accept order, product, or customer data in a public notification.
+  // The optional test feed must never receive order or customer data.
   return [
-    `✨ ${BRAND} | گزارش تحویل`,
+    `✦ ${BRAND} | گزارش تحویل`,
+    "└─ ✅ یک سفارش آزمایشی تحویل شد",
     "",
-    "✅ یک سفارش آزمایشی با موفقیت تحویل شد.",
-    "🧪 این پیام صرفاً برای تست است و خرید واقعی ثبت نشده."
+    "🧪 گزارش نمونه؛ هیچ خرید واقعی انجام نشده است."
+  ].join("\n");
+}
+
+const ORDER_STATUS = {
+  delivered: "تحویل‌شده",
+  sandbox_awaiting_test_payment: "منتظر پرداخت آزمایشی",
+  sandbox_payment_failed: "پرداخت آزمایشی ناموفق",
+  awaiting_payment: "منتظر پرداخت",
+  awaiting_review: "در انتظار بررسی",
+  pending: "در انتظار پردازش",
+  manual_pending: "در انتظار تحویل دستی",
+  failed: "ناموفق"
+};
+
+export function sandboxReceipt(order, productName, codes = []) {
+  return [
+    `✦ ${BRAND} | رسید آزمایشی`,
+    "",
+    `📦 محصول: ${productName}`,
+    `📊 وضعیت: ${ORDER_STATUS[order.status] ?? "در حال پیگیری"}`,
+    `🔢 تعداد: ${countFa(order.quantity)}`,
+    Number.isSafeInteger(order.sale_price_minor)
+      ? `💳 مبلغ نمونه: ${countFa(order.sale_price_minor)} واحد آزمایشی`
+      : "💳 مبلغ نمونه تعیین نشده است.",
+    `🧾 کد پیگیری: ${order.id}`,
+    ...(codes.length ? ["", "🔑 کدهای آزمایشی:", ...codes] : []),
+    "",
+    "🧪 این رسید واقعی نیست و هیچ مبلغی پرداخت نشده است."
   ].join("\n");
 }
 
 export function summarizeOrders(orders) {
-  const labels = {
-    delivered: "تحویل‌شده",
-    sandbox_awaiting_test_payment: "منتظر پرداخت آزمایشی",
-    sandbox_payment_failed: "پرداخت آزمایشی ناموفق",
-    awaiting_payment: "منتظر پرداخت",
-    awaiting_review: "در انتظار بررسی",
-    pending: "در انتظار پردازش",
-    manual_pending: "در انتظار تحویل دستی",
-    failed: "ناموفق"
-  };
   if (!orders.length) return "📦 سفارش‌های من\n\nهنوز سفارشی ثبت نشده است.";
   return "📦 سفارش‌های من\n\n" + orders.map(order =>
-    `• ${order.service_id} | ${labels[order.status] ?? "در حال پیگیری"}\n  کد پیگیری: ${order.id}`
+    `• ${order.service_id} | ${ORDER_STATUS[order.status] ?? "در حال پیگیری"}\n  کد پیگیری: ${order.id}`
   ).join("\n\n");
 }

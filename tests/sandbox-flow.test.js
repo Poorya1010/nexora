@@ -26,13 +26,20 @@ test("sandbox purchase uses the Telegram entry point, freezes price, and never c
   };
   const sent = [];
   let member = false;
+  let membershipUnavailable = false;
+  let membershipChecks = 0;
   const alertsChat = "-1001234";
   let enableTestAlerts = false;
   t.mock.method(globalThis, "fetch", async (url, opts) => {
     const endpoint = new URL(url);
     assert.equal(endpoint.hostname, "api.telegram.org");
     const method = endpoint.pathname.split("/").at(-1);
-    if (method === "getChatMember") return Response.json({ ok: true, result: { status: member ? "member" : "left" } });
+    if (method === "getChatMember") {
+      membershipChecks++;
+      return membershipUnavailable
+        ? Response.json({ ok: false, description: "chat not found" }, { status: 400 })
+        : Response.json({ ok: true, result: { status: member ? "member" : "left" } });
+    }
     if (method === "answerCallbackQuery") return Response.json({ ok: true, result: true });
     assert.equal(method, "sendMessage");
     sent.push(JSON.parse(opts.body));
@@ -51,32 +58,56 @@ test("sandbox purchase uses the Telegram entry point, freezes price, and never c
   }
   const chat = id => ({ id, type: "private" });
   const message = (text, id = 1) => send({ message: { from: { id }, chat: chat(id), text } });
-  const callback = data => send({ callback_query: { id: String(nextId), from: { id: 1 }, message: { chat: chat(1) }, data } });
+  const callback = (data, id = 1, target = chat(id)) =>
+    send({ callback_query: { id: String(nextId), from: { id }, message: { chat: target }, data } });
   const orders = () => sql.prepare("SELECT * FROM orders ORDER BY rowid").all();
 
   assert.match((await message("/start")).text, /نسخهٔ آزمایشی/);
   const catalog = await message("🛒 خرید محصول");
   assert.match(catalog.text, /موجود نیست/);
-  assert.match((await callback("buy:DEMO_MUSIC_1M")).text, /عضو کانال/);
+  assert.equal(membershipChecks, 0, "browsing never checks channel membership");
+  const group = { id: -1001, type: "supergroup" };
+  assert.match((await callback("buy:DEMO_MUSIC_1M", 1, group)).text, /گفت‌وگوی خصوصی/);
+  assert.equal(membershipChecks, 0);
+  membershipUnavailable = true;
+  const unavailable = await callback("buy:DEMO_MUSIC_1M");
+  assert.match(unavailable.text, /سفارشی ثبت نشد/);
+  assert.equal(unavailable.reply_markup.inline_keyboard.flat()[0].url, "https://t.me/EXORA6");
+  const retry = unavailable.reply_markup.inline_keyboard.flat()[1].callback_data;
+  assert.equal(retry, "membership:DEMO_MUSIC_1M");
+  assert.equal(orders().length, 0);
+  membershipUnavailable = false;
+  assert.match((await callback(retry)).text, /عضو کانال/);
   assert.equal(orders().length, 0);
   member = true;
   await callback("buy:DEMO_VPN_1M");
   assert.equal(orders().length, 0);
 
-  assert.match((await callback("buy:DEMO_MUSIC_1M")).text, /125/);
+  assert.match((await callback(retry)).text, /۱۲۵ واحد آزمایشی/);
   const first = orders()[0];
   assert.equal(JSON.parse(first.price_snapshot_json).margin_bps, 2000);
   assert.equal(first.cost_minor, 100);
   await message("/setmargin 50", 2);
-  assert.match((await callback("buy:DEMO_MUSIC_1M")).text, /200/);
+  assert.match((await callback("buy:DEMO_MUSIC_1M")).text, /۲۰۰ واحد آزمایشی/);
   const [unchanged, second] = orders();
   assert.equal(unchanged.sale_price_minor, 125);
   assert.equal(second.sale_price_minor, 200);
 
-  assert.match((await callback("testfail:" + first.id)).text, /پرداخت ناموفق/);
+  assert.match((await callback("testfail:" + first.id)).text, /پرداخت آزمایشی ناموفق/);
   assert.match((await callback("testpay:" + first.id)).text, /قبلاً ثبت/);
   assert.equal(orders()[0].status, "sandbox_payment_failed");
   assert.equal(orders()[0].delivered_products_json, null);
+  const failedReceipt = await callback("receipt:" + first.id);
+  assert.match(failedReceipt.text, /پرداخت آزمایشی ناموفق/);
+  assert.doesNotMatch(failedReceipt.text, /کدهای آزمایشی/);
+  const ordersMenu = await message("📦 سفارش‌های من");
+  const orderButton = ordersMenu.reply_markup.inline_keyboard.flat().find(button => button.callback_data === "receipt:" + second.id);
+  assert.ok(orderButton);
+  const pendingReceipt = await callback(orderButton.callback_data);
+  assert.match(pendingReceipt.text, /منتظر پرداخت آزمایشی/);
+  assert.ok(pendingReceipt.reply_markup.inline_keyboard.flat().some(button => button.callback_data === "testpay:" + second.id));
+  assert.match((await callback("testpay:" + second.id, 1, group)).text, /خصوصی/);
+  assert.equal(orders()[1].status, "sandbox_awaiting_test_payment");
   const responses = await Promise.all([callback("testpay:" + second.id), callback("testpay:" + second.id)]);
   assert.equal(sent.filter(item => /کدهای آزمایشی/.test(item.text)).length, 1);
   assert.equal(orders()[1].status, "delivered");
@@ -91,5 +122,14 @@ test("sandbox purchase uses the Telegram entry point, freezes price, and never c
   assert.equal(notices.length, 1);
   assert.match(notices[0].text, /آزمایشی/);
   assert.ok(!notices[0].text.includes(third.id));
-  assert.doesNotMatch(notices[0].text, /NEXORA-TEST-|DEMO_MUSIC/);
+  assert.doesNotMatch(notices[0].text, /NEXORA-TEST-|DEMO_MUSIC|موسیقی|واحد آزمایشی/);
+  assert.match((await callback("receipt:" + second.id, 2)).text, /پیدا نشد/);
+  assert.match((await callback("receipt:" + second.id, 1, group)).text, /خصوصی/);
+  assert.match((await callback("orders:list", 1, group)).text, /خصوصی/);
+  const saved = await callback(orderButton.callback_data);
+  assert.match(saved.text, /تحویل‌شده/);
+  assert.match(saved.text, /اشتراک موسیقی/);
+  assert.match(saved.text, /۲۰۰ واحد آزمایشی/);
+  assert.ok(saved.text.includes(JSON.parse(orders()[1].delivered_products_json)[0]));
+  assert.equal(sent.filter(item => item.chat_id === alertsChat).length, 1, "reading receipts never posts alerts");
 });
