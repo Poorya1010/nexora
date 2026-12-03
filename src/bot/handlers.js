@@ -6,11 +6,13 @@ import { reserveSupplierSlot } from "../integrations/supplier-rate-limit.js";
 import { answerCallbackQuery, getChatMember, getMe, sendMessage, sendWelcomePhoto, sendCatalogWidget } from "../integrations/telegram.js";
 import { adminMenuMarkup, mainMenuMarkup, productDetailsMarkup, productListMarkup } from "./keyboards.js";
 
-import { BRAND, CATALOG_PAGE_SIZE, countFa, previewDeliveryNotice, summarizeOrders, welcomeText } from "./brand.js";
+import { BRAND, CATALOG_PAGE_SIZE, countFa, previewDeliveryNotice, sandboxReceipt, summarizeOrders, welcomeText } from "./brand.js";
 
 import { catalogOrder, plainText, priceView, stockInfo, visualCatalog } from "./catalog-view.js";
 
 const CHANNEL = (env) => env.TELEGRAM_CHANNEL_ID || "@EXORA6";
+const sandboxOrderId = (id) => /^sandbox_[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id);
+const privateShopOnly = "برای خرید یا دیدن سفارش‌ها، گفت‌وگوی خصوصی ربات را باز کن.";
 const nowIso = () => new Date().toISOString();
 const newId = () => crypto.randomUUID();
 
@@ -298,25 +300,36 @@ async function showProduct(env, chatId, serviceId) {
   );
 }
 
+function membershipActions(env, serviceId) {
+  const channel = CHANNEL(env);
+  const channelButton = /^@[A-Za-z0-9_]+$/.test(channel)
+    ? [[{ text: "📢 عضویت در کانال", url: `https://t.me/${channel.slice(1)}` }]]
+    : [];
+  return {
+    inline_keyboard: [
+      ...channelButton,
+      [{ text: "🔄 بررسی دوبارهٔ عضویت", callback_data: `membership:${serviceId}`, style: "primary" }],
+      [{ text: "‹ بازگشت به محصول", callback_data: `product:${serviceId}` }]
+    ]
+  };
+}
+
 async function beginPurchase(env, chatId, userId, serviceId) {
-  let member = false;
+  let member;
   try {
     member = await isChannelMember(env, userId);
   } catch {
-    await sendMessage(env, chatId, "امکان بررسی عضویت کانال وجود ندارد. خرید تا زمان برقراری بررسی عضویت متوقف است.");
-    return;
+    // Don't log a Telegram error body, channel identifier or user data.
+    console.warn("nexora_purchase_membership_unavailable");
+    return sendMessage(env, chatId,
+      "فعلاً نمی‌توانیم عضویت کانال را بررسی کنیم و سفارشی ثبت نشد. کمی بعد دوباره امتحان کن.",
+      { reply_markup: membershipActions(env, serviceId) });
   }
 
   if (!member) {
-    await sendMessage(env, chatId, "برای ادامه خرید، ابتدا عضو کانال شو و سپس دکمه بررسی عضویت را بزن.", {
-      reply_markup: {
-        inline_keyboard: [
-          [{ text: "📢 عضویت در کانال", url: `https://t.me/${CHANNEL(env).replace("@", "")}` }],
-          [{ text: "✅ بررسی عضویت", callback_data: `membership:${serviceId}` }]
-        ]
-      }
+    return sendMessage(env, chatId, "برای ادامهٔ خرید، عضو کانال شو و بعد «بررسی دوبارهٔ عضویت» را بزن.", {
+      reply_markup: membershipActions(env, serviceId)
     });
-    return;
   }
 
   let product;
@@ -352,18 +365,13 @@ async function beginPurchase(env, chatId, userId, serviceId) {
       JSON.stringify({
         mode: "sandbox", synthetic: true, currency: "TEST",
         cost_minor: costMinor, sale_price_minor: salePriceMinor, margin_bps: marginBps,
-        formula: "gross_margin_v1"
+        formula: "gross_margin_v1", product_name: plainText(product.name, 96)
       })
     ).run();
 
-    const demoPrice = salePriceMinor === null ? "" : `\nمبلغ نمونه: ${salePriceMinor} واحد آزمایشی`;
-    await sendMessage(env, chatId, `🧪 سفارش آزمایشی ${order.order_id} ساخته شد.${demoPrice}\nهیچ پرداخت یا سفارش واقعی انجام نمی‌شود.`, {
-      reply_markup: {
-        inline_keyboard: [
-          [{ text: "🧪 پرداخت موفق", callback_data: `testpay:${order.order_id}` }],
-          [{ text: "🧪 پرداخت ناموفق", callback_data: `testfail:${order.order_id}` }]
-        ]
-      }
+    const pending = { id: order.order_id, quantity: 1, sale_price_minor: salePriceMinor, status: order.status };
+    await sendMessage(env, chatId, sandboxReceipt(pending, plainText(product.name, 96)), {
+      reply_markup: sandboxOrderActions(pending)
     });
     return;
   }
@@ -622,6 +630,57 @@ async function adminTickets(env, chatId, text = "/tickets") {
   return sendMessage(env, chatId, "پاسخ برای کاربر ارسال و در تیکت ثبت شد.");
 }
 
+function sandboxOrderActions(order) {
+  const buttons = order.status === "sandbox_awaiting_test_payment"
+    ? [
+        [{ text: "🧪 شبیه‌سازی پرداخت موفق", callback_data: `testpay:${order.id}`, style: "success" }],
+        [{ text: "🧪 شبیه‌سازی پرداخت ناموفق", callback_data: `testfail:${order.id}`, style: "danger" }]
+      ]
+    : [];
+  return { inline_keyboard: [...buttons, [{ text: "📦 سفارش‌های من", callback_data: "orders:list" }]] };
+}
+
+function sandboxProductName(order) {
+  let name;
+  try { name = JSON.parse(order.price_snapshot_json)?.product_name; } catch {}
+  return plainText(name, 96)
+    || SANDBOX_PRODUCTS.find(item => item.service_id === order.service_id)?.name
+    || plainText(order.service_id, 96);
+}
+
+function sandboxCodes(order) {
+  if (order.status !== "delivered") return [];
+  try {
+    const list = JSON.parse(order.delivered_products_json);
+    return Array.isArray(list) ? list.filter(code =>
+      typeof code === "string" && /^NEXORA-TEST-[0-9a-f]{6}-[0-9]+$/.test(code)
+    ).slice(0, 20) : [];
+  } catch { return []; }
+}
+
+async function sandboxReceiptOrder(env, orderId, userId) {
+  if (resolveAppMode(env) !== "sandbox" || !sandboxOrderId(orderId)) return null;
+  return env.DB.prepare(
+    `SELECT id, service_id, quantity, sale_price_minor, status, price_snapshot_json, delivered_products_json
+     FROM orders WHERE id = ?1 AND telegram_id = ?2 AND environment = 'sandbox'`
+  ).bind(orderId, String(userId)).first();
+}
+
+async function showOwnOrders(env, chatId, userId) {
+  const mode = resolveAppMode(env);
+  const result = await env.DB.prepare(
+    `SELECT id, service_id, status FROM orders WHERE telegram_id = ?1 AND environment = ?2
+     ORDER BY created_at DESC, rowid DESC LIMIT 10`
+  ).bind(String(userId), mode).all();
+  const orders = result.results || [];
+  const buttons = mode === "sandbox" ? orders.filter(order => sandboxOrderId(order.id)).map(order =>
+    [{ text: `🧾 رسید ${order.id.slice(-8)}`, callback_data: `receipt:${order.id}` }]
+  ) : [];
+  return sendMessage(env, chatId, summarizeOrders(orders), {
+    reply_markup: buttons.length ? { inline_keyboard: buttons } : mainMenuMarkup
+  });
+}
+
 async function handleCallback(env, query) {
   const data = String(query.data || "");
   const chatId = query.message?.chat?.id;
@@ -637,24 +696,31 @@ async function handleCallback(env, query) {
     return showProduct(env, chatId, data.slice("product:".length));
   }
 
-  if (data.startsWith("buy:")) {
-    return beginPurchase(env, chatId, userId, data.slice("buy:".length));
+  if (data.startsWith("buy:") || data.startsWith("membership:")) {
+    if (!allowVisual) return sendMessage(env, chatId, privateShopOnly);
+    return beginPurchase(env, chatId, userId, data.slice(data.indexOf(":") + 1));
   }
 
-  if (data.startsWith("membership:")) {
-    return beginPurchase(env, chatId, userId, data.slice("membership:".length));
+  if (data === "orders:list") {
+    if (!allowVisual) return sendMessage(env, chatId, privateShopOnly);
+    return showOwnOrders(env, chatId, userId);
   }
 
-  if (data.startsWith("testpay:") || data.startsWith("testfail:")) {
+  if (data.startsWith("receipt:") || data.startsWith("testpay:") || data.startsWith("testfail:")) {
+    if (!allowVisual) return sendMessage(env, chatId, privateShopOnly);
     if (resolveAppMode(env) !== "sandbox") {
       return sendMessage(env, chatId, "این عملیات فقط در محیط آزمایشی مجاز است.");
     }
     const failed = data.startsWith("testfail:");
     const orderId = data.slice(data.indexOf(":") + 1);
-    const order = await env.DB.prepare(
-      "SELECT quantity FROM orders WHERE id = ?1 AND telegram_id = ?2 AND environment = 'sandbox'"
-    ).bind(orderId, String(userId)).first();
+    const order = await sandboxReceiptOrder(env, orderId, userId);
     if (!order) return sendMessage(env, chatId, "سفارش آزمایشی پیدا نشد.");
+
+    if (data.startsWith("receipt:")) {
+      return sendMessage(env, chatId, sandboxReceipt(order, sandboxProductName(order), sandboxCodes(order)), {
+        reply_markup: sandboxOrderActions(order)
+      });
+    }
 
     const delivery = failed ? null : createSandboxDelivery(orderId, order.quantity);
     const result = await env.DB.prepare(
@@ -666,10 +732,14 @@ async function handleCallback(env, query) {
       delivery === null ? null : JSON.stringify(delivery), nowIso(), orderId, String(userId)
     ).run();
     if (!Number(result.meta?.changes || 0)) {
-      return sendMessage(env, chatId, "نتیجهٔ این سفارش آزمایشی قبلاً ثبت شده است.");
+      return sendMessage(env, chatId, "نتیجهٔ این سفارش آزمایشی قبلاً ثبت شده است.", {
+        reply_markup: { inline_keyboard: [[{ text: "🧾 دیدن رسید", callback_data: `receipt:${orderId}` }]] }
+      });
     }
-    if (failed) return sendMessage(env, chatId, "🧪 پرداخت ناموفق شبیه‌سازی شد؛ هیچ کدی تحویل نشد.");
-    const reply = await sendMessage(env, chatId, `✅ پرداخت و تحویل شبیه‌سازی شد.\n\nکدهای آزمایشی:\n${delivery.join("\n")}\n\nاین کدها واقعی نیستند.`);
+    const finalOrder = { ...order, status: failed ? "sandbox_payment_failed" : "delivered" };
+    const receipt = sandboxReceipt(finalOrder, sandboxProductName(order), delivery ?? []);
+    const reply = await sendMessage(env, chatId, receipt, { reply_markup: sandboxOrderActions(finalOrder) });
+    if (failed) return reply;
     const alerts = env.SANDBOX_ALERTS_CHAT_ID;
     if (env.SANDBOX_ALERTS_ENABLED === "YES" && typeof alerts === "string" && /^-100[0-9]+$/.test(alerts)) {
       try {
@@ -808,12 +878,8 @@ async function handleMessage(env, message) {
   }
 
   if (text === "📦 سفارش‌های من") {
-    const result = await env.DB.prepare(
-      `SELECT id, service_id, status, created_at FROM orders
-       WHERE telegram_id = ?1 AND environment = ?2
-       ORDER BY created_at DESC LIMIT 10`
-    ).bind(userId, resolveAppMode(env)).all();
-    return sendMessage(env, chatId, summarizeOrders(result.results || []), { reply_markup: mainMenuMarkup });
+    if (message.chat.type !== "private") return sendMessage(env, chatId, privateShopOnly);
+    return showOwnOrders(env, chatId, userId);
   }
 
   if (text === "🎫 پشتیبانی" || text === "/paysupport") {
