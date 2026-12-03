@@ -4,7 +4,7 @@ import {connectCatalog} from "../src/core/catalog-bootstrap.js";
 const HOOK="https://nexora-catalog.pooryarezazadeh1.workers.dev/telegram/webhook";
 const NOW=1798000000000,key="a".repeat(64), secret="b".repeat(43), token="catalog-fixture-token";
 async function run({auth=key,expires=NOW+60000,method="POST",host=new URL(HOOK).origin,
-  existing="",name="NexoraShop1Bot",supplier=true,mode="catalog"}={}){
+  existing="",name="NexoraShop1Bot",supplier=true,mode="catalog",redirect=false}={}){
   const calls=[];
   let webhook=existing;
   const req=new Request(host+"/_ops/catalog-connect",{method,headers:{Authorization:"Bearer "+auth}});
@@ -15,8 +15,9 @@ async function run({auth=key,expires=NOW+60000,method="POST",host=new URL(HOOK).
     fetchImpl:async(url,options)=>{
       const m=url.slice(url.lastIndexOf("/")+1);
       assert.equal(url,"https://api.telegram.org/bot"+token+"/"+m);
-      assert.equal(options.redirect,"error");assert.equal(options.method,"POST");
+      assert.equal(options.redirect,"manual");assert.equal(options.method,"POST");
       calls.push(m);
+      if(redirect)return new Response("",{status:307,headers:{Location:"https://must-not-follow.invalid"}});
       if(m==="getMe")return Response.json({ok:true,result:{is_bot:true,username:name}});
       if(m==="getWebhookInfo")return Response.json({ok:true,result:{url:webhook}});
       assert.equal(m,"setWebhook");
@@ -44,4 +45,8 @@ test("mobile setup does not overwrite external hooks, use a test bot, or enable 
 test("mobile setup connects only the catalog bot after supplier validation and is idempotent",async()=>{
   assert.deepEqual(await run(),{status:200,state:"webhook_verified",calls:["getMe","getWebhookInfo","supplier","setWebhook","getWebhookInfo"]});
   assert.deepEqual(await run({existing:HOOK}),{status:200,state:"webhook_already_matches",calls:["getMe","getWebhookInfo","supplier"]});
+});
+
+test("the Telegram bootstrap refuses redirects without following their destination",async()=>{
+  assert.deepEqual(await run({redirect:true}),{status:502,state:"telegram_identity_redirect_refused",calls:["getMe"]});
 });
