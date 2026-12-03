@@ -28,6 +28,7 @@ const equal=(a,b)=>{if(typeof a!=="string"||a.length!==b.length)return false;let
 const isAdmin=(req,e)=>equal(req.headers.get("Authorization"),"Basic "+btoa("admin:"+e.PREVIEW_ADMIN_TOKEN));
 const go=(path,s)=>new Response(null,{status:303,headers:{...headers,Location:path,"Set-Cookie":cookie(s)}});
 const getSid=req=>req.headers.get("Cookie")?.split(/;\s*/).find(x=>x.startsWith(COOKIE+"="))?.slice(COOKIE.length+1);
+const customerAlias=async id=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode("nexora-preview-admin-customer:"+id))),x=>x.toString(16).padStart(2,"0")).join("").slice(0,32);
 const capObj=(v)=>Object.keys(v).length;
 const escape=s=>String(s??"").replace(/[&<>"']/g,x=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[x]));
 function inlinePage(title,form){return '<!doctype html><meta charset="utf-8"><html lang="fa" dir="rtl"><meta name="viewport" content="width=device-width, initial-scale=1"><title>'+title+'</title><style>body{font:1rem system-ui;max-width:48rem;margin:2rem auto;padding:1rem;color:#e5f3ed;background:#101818}input,button,select{font:inherit;margin:.4rem;padding:.5rem}label{display:block}a{color:#75ecd3}input{max-width:90%}</style><h1>'+title+'</h1>'+form+'<p><a href="/">خانه</a> | <a href="/admin">پنل مدیر</a></p>'}
@@ -67,12 +68,16 @@ export async function makeApp(req,e){
    const r=await st.fetch("https://store.internal/action",{method:"POST",body:JSON.stringify({action,args,actor:sid,admin,now:Date.now()})});
    return r.json();
  };
+ async function adminCustomers(customers){
+   return Object.fromEntries(await Promise.all(Object.keys(customers).map(async id=>[await customerAlias(id),id])));
+ }
  const orderPath=/^\/order\/([\da-f]{24})(?:\/(receipt|confirm|refund|ticket|wallet))?$/.exec(u.pathname);
  const adminPath=/^\/admin\/orders\/([\da-f]{24})\/(approve|review|reject|resend|refund|reply|reconcile)$/.exec(u.pathname);
  if(req.method==="GET"){
    if(u.pathname==="/"){
      if(ID.test(u.searchParams.get("ref")??""))await api("referral",{ref:u.searchParams.get("ref")});
-     return html(shopPage({products:fixtureProducts,nonce}),200,extra);
+     const products=await api("catalog.list");
+     return html(shopPage({products:products.products??[],nonce,attempt:hex(12)}),200,extra);
    }
    if(orderPath&&!orderPath[2]){const r=await api("find",{id:orderPath[1]});return r.order?html(orderPage({order:r.order,nonce}),200,extra):fail("این سفارش پیدا نشد.",404)}
    if(u.pathname==="/wallet"){const r=await api("wallet.get");return html(walletPage({wallet:r.wallet,nonce}),200,extra)}
@@ -81,22 +86,35 @@ export async function makeApp(req,e){
      return html(inlinePage("دعوت آزمایشی",'<p>لینک دعوت نمونه:</p><p><code dir="ltr">'+escape(url)+'</code></p><p>دعوت‌ها: '+escape(s.attributed??0)+' | دریافت تأییدشده: '+escape(s.delivered??0)+'</p><p>پاداش مالی فعال نیست.</p>'),200,extra)}
    if(u.pathname==="/admin"){const r=await api("admin.list"),q=(u.searchParams.get("q")??"").trim().slice(0,48);
      const from=Date.parse(u.searchParams.get("from")??"");const to=Date.parse(u.searchParams.get("to")??"");
-     const orders=(r.orders??[]).filter(o=>(!q||o.id.includes(q)||o.customerId.startsWith(q))&&(!Number.isFinite(from)||o.createdAt>=from)&&(!Number.isFinite(to)||o.createdAt<to+86400000));
+     const views=await Promise.all((r.orders??[]).map(async o=>({...o,customerId:await customerAlias(o.customerId)})));
+     const orders=views.filter(o=>(!q||o.id.includes(q)||o.customerId.startsWith(q))&&(!Number.isFinite(from)||o.createdAt>=from)&&(!Number.isFinite(to)||o.createdAt<to+86400000));
      return html(adminPage({orders,csrf:nonce,q}),200,extra)}
-   if(u.pathname==="/admin/tools"){const r=await api("admin.list");return html(adminTools(nonce,r.customers??{}),200,extra)}
+   if(u.pathname==="/admin/tools"){const r=await api("admin.list");return html(adminTools(nonce,await adminCustomers(r.customers??{})),200,extra)}
  }
  if(req.method==="POST"){
    if(!current||!SID.test(current)||req.headers.get("Origin")!==u.origin)return fail("درخواست نامعتبر است؛ صفحه را دوباره باز کن.",403);
    const form=await smallForm(req);
    if(!form||!equal(form.nonce??form.csrf,nonce))return fail("اعتبار فرم تمام شد؛ صفحه را دوباره باز کن.",403);
    let action=null,args={...form},target="/admin";
-   if(u.pathname==="/order"){action="create"; args.id=hex(12);}
+   if(u.pathname==="/order"){
+     if(!ID.test(form.attempt??""))return fail("این فرم سفارش قدیمی است؛ صفحه فروشگاه را دوباره باز کن.",409);
+     action="create"; args.id=(await csrf("order:"+sid+":"+form.attempt,e.PREVIEW_ADMIN_TOKEN)).slice(0,24);
+   }
    else if(orderPath?.[2]){args.id=orderPath[1];action=({refund:"refund_request",wallet:"wallet_pay"})[orderPath[2]]??orderPath[2];target="/order/"+args.id;}
    else if(adminPath){args.id=adminPath[1];action=adminPath[2];}
    else if(u.pathname==="/wallet"){action="wallet.customer";target="/wallet";}
    else if(u.pathname==="/admin/wallet"){action="wallet.admin";target="/admin/tools";}
    else if(u.pathname==="/admin/coupons"){action="coupon.new";target="/admin/tools";}
    if(!action)return fail("صفحه پیدا نشد.",404);
+   if(action==="wallet.admin"||(action==="coupon.new"&&args.assigned)){
+     const field=action==="wallet.admin"?"customer":"assigned";
+     const key=args[field];
+     if(!/^[a-f0-9]{32}$/.test(key??""))return fail("حساب آزمایشی معتبر نیست.",409);
+     const r=await api("admin.list");
+     const aliases=await adminCustomers(r.customers??{});
+     if(!Object.hasOwn(aliases,key))return fail("حساب آزمایشی معتبر نیست.",409);
+     args[field]=aliases[key];
+   }
    const r=await api(action,args);
    return r.ok?go(action==="create"?"/order/"+args.id:target,sid):fail(({stock:"تعداد یا موجودی این محصول معتبر نیست.",receipt:"برای تست از مرجع DEMO-… و مبلغ درست استفاده کن.",duplicate:"این شمارهٔ پیگیری قبلاً ثبت شده.",reconcile:"مبلغ، مرجع یا وضعیت رسید با سفارش تطبیق نداره.",coupon:"کوپن معتبر نیست یا برای این سفارش قابل استفاده نیست.",missing:"سفارش پیدا نشد.",limit:"ظرفیت نسخهٔ آزمایشی پر شده."})[r.error]??"این مرحله مجاز نیست یا دادهٔ آزمایشی معتبر نیست.",r.error==="missing"?404:409);
  }
@@ -105,6 +123,10 @@ export async function makeApp(req,e){
 
 export function blank(){
  return {orders:{},customers:{},refs:{},growth:growthEmpty(),couponProducts:{},invites:{},events:[],rate:{}};
+}
+const STOCK_USED=new Set(["fulfilling_unknown","delivery_failed","delivered","received"]);
+function availableProducts(s){
+ return fixtureProducts.map(p=>({...p,stock:Math.max(0,p.stock-Object.values(s.orders).filter(o=>o.productId===p.id&&STOCK_USED.has(o.status)).reduce((n,o)=>n+o.quantity,0))}));
 }
 const customer=(s,id)=>{
  if(!s.customers[id]&&capObj(s.customers)>=LIM)throw Error("limit");
@@ -133,6 +155,7 @@ function appendEvent(s,o,type,now){
 }
 export function processAction(s,{actor,admin,now,action,args:a={}}){
  if(!SID.test(actor??"")||!Number.isSafeInteger(now))throw Error("state");
+ if(action==="catalog.list")return {ok:true,products:availableProducts(s)};
  if(action==="find"){
    const o=s.orders[a.id];return o&&o.owner===actor?{ok:true,order:customerOrder(o)}:{ok:false,error:"missing"};
  }
@@ -148,6 +171,11 @@ export function processAction(s,{actor,admin,now,action,args:a={}}){
  }
  const adminOnly=new Set(["approve","review","reject","refund","resend","reply","reconcile","coupon.new","wallet.admin"]);
  if(adminOnly.has(action)&&admin!==true)throw Error("state");
+ if(action==="create"&&ID.test(a.id??"")&&Object.hasOwn(s.orders,a.id)){
+   const existing=s.orders[a.id], coupon=String(a.coupon??"").trim().toUpperCase();
+   if(existing.owner!==actor||existing.productId!==a.productId||existing.quantity!==money(a.quantity)||(existing.couponCode??"")!==coupon)throw Error("state");
+   return {ok:true};
+ }
  const rate=s.rate[actor];
  if(!rate&&capObj(s.rate)>=LIM){for(const [id,d] of Object.entries(s.rate))if(now-d.at>60_000)delete s.rate[id];}
  if(!s.rate[actor]&&capObj(s.rate)>=LIM)throw Error("limit");
@@ -185,8 +213,7 @@ export function processAction(s,{actor,admin,now,action,args:a={}}){
  if(action==="create"){
    if(!ID.test(a.id??"")||s.orders[a.id]||capObj(s.orders)>=LIM)throw Error("limit");
    const c=customer(s,actor);if(c.orders>=12)throw Error("limit");
-   const active=new Set(["fulfilling_unknown","delivery_failed","delivered","received"]);
-   const products=fixtureProducts.map(p=>({...p,stock:Math.max(0,p.stock-Object.values(s.orders).filter(o=>o.productId===p.id&&active.has(o.status)).reduce((n,o)=>n+o.quantity,0))}));
+   const products=availableProducts(s);
    const o=openOrder(products,{...a,owner:actor},now);
    if(String(a.coupon??"").trim()){
      const key=String(a.coupon).trim().toUpperCase();
@@ -242,7 +269,7 @@ export class NexoraPreviewStore{
        const row=this.sql.exec("SELECT payload FROM demo_state WHERE id = 1").toArray()[0];
        const s=row?JSON.parse(row.payload):blank();
        const out=processAction(s,input);
-       if(!["find","wallet.get","referral.stats","admin.list"].includes(input.action)){
+       if(!["find","wallet.get","referral.stats","admin.list","catalog.list"].includes(input.action)){
          const saved=JSON.stringify(s);if(new TextEncoder().encode(saved).length>750_000)throw Error("limit");
          this.sql.exec("INSERT INTO demo_state(id,payload) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",saved);
        }
