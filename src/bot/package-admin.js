@@ -62,6 +62,8 @@ export async function showPackageAdmin(env, chatId, who, section, deps) {
       [cell("⚙️ تنظیمات","pkgadm:settings"),cell("📒 ثبت عملیات","pkgadm:audit")],
       [cell("📣 پیش‌نمایش اعلان‌ها","pkgadm:notices"),cell("📊 گزارش CSV","pkgadm:csv")]
     ] : [[cell("📊 گزارش آزمایشی CSV","pkgadm:csv")]];
+    if(isOwner&&env.APP_MODE==="sandbox"&&env.SANDBOX_TRANSFER_CHECKOUT==="YES")
+      rows.push([cell("🧾 رسیدهای کارت‌به‌کارت آزمایشی","trx:queue:0","primary")]);
     if(isOwner&&phase7Sandbox(env)) rows.push(
       [cell("🛠 فرم‌های مدیریت","p7f:home"),cell("🎟 کوپن‌ها","cp:admin")],
       [cell("💰 برداشت‌های آزمایشی","w:admin"),cell("📣 اعلان‌های گروه","pkgadm:announcements")]

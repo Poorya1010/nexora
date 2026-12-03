@@ -1,3 +1,6 @@
+import { sandboxTransferEnabled,transferCatalogPrice,transferInvoiceCallback,transferInvoiceMessage,fulfillMockTransfer } from "./transfer-checkout.js";
+import { hasTransferContactRegistration,sendTransferContactRegistrationPrompt,handleTransferContactCallback,handleTransferContactMessage } from "./transfer-contact.js";
+import { transferCallback,transferMessage } from "./transfer-review.js";
 import { phase7Sandbox, handlePhase7StockoutCommand } from "./phase7-stockout.js";
 import { quoteSandboxCoupon, isSandboxCouponConflict, handlePhase7CouponCallback, handlePhase7CouponMessage } from "./phase7-coupons.js";
 import { handleSandboxWalletCommand, handleSandboxWalletCallback } from "./phase7-wallet.js";
@@ -196,6 +199,14 @@ function couponDeps(env) {
     }
   };
 }
+const transferDeps=env=>({
+  find:id=>findProduct(env,id),context:()=>quoteContext(env),
+  contact:id=>hasTransferContactRegistration(env,id),
+  register:(c,id)=>sendTransferContactRegistrationPrompt(env,c,id),
+  allowed:async id=>!(await sandboxMaintenanceEnabled(env)) &&
+    await consumeSandboxAction(env,{actorId:id,action:"purchase"}) && await isChannelMember(env,id).catch(()=>false)
+});
+const transferEffects=env=>({onApproved:(_env,id)=>fulfillMockTransfer(env,id,transferDeps(env))});
 function offerLabel(quote) {
   if (!quote) return null;
   const num = countFa(quote.amountXtr);
@@ -303,7 +314,7 @@ async function showProducts(env, chatId, requestedPage = 0, { allowVisual = fals
     const page = Math.max(0, Math.min(requestedPage, pageCount - 1));
     const offset = page * CATALOG_PAGE_SIZE;
     const visible = products.slice(offset, offset + CATALOG_PAGE_SIZE)
-      .map(product => ({ ...product, price: ctx ? offerLabel(makeSandboxStarQuote({product,...ctx})) : priceView(product,mode,margin) }));
+      .map(product => ({ ...product, price: sandboxTransferEnabled(env) ? transferCatalogPrice(product,ctx) : ctx ? offerLabel(makeSandboxStarQuote({product,...ctx})) : priceView(product,mode,margin) }));
     if (visual && allowVisual && env.ASSETS) {
       try {
         const image = await env.ASSETS.fetch(new Request("https://assets.local/nexora-logo.png"));
@@ -319,7 +330,7 @@ async function showProducts(env, chatId, requestedPage = 0, { allowVisual = fals
           "", "برای دیدن جزئیات، محصول را انتخاب کن."
         ].join("\n");
         return await sendShareableCatalogPhoto(env, chatId, await image.blob(), caption,
-          packageMarkup(productListMarkup(visible, { page, pageCount, allowVisual: true, visual: true }), Boolean(ctx)));
+          packageMarkup(productListMarkup(visible, { page, pageCount, allowVisual: true, visual: true }), Boolean(ctx) && !sandboxTransferEnabled(env)));
       } catch {
         console.warn("nexora_catalog_photo_unavailable");
       }
@@ -341,7 +352,7 @@ async function showProducts(env, chatId, requestedPage = 0, { allowVisual = fals
       "", lines.join("\n\n"), ...offers, "", "برای دیدن شرایط و شروع خرید، محصول را انتخاب کن."
     ].join("\n");
     return await sendMessage(env, chatId, message, {
-      reply_markup: packageMarkup(productListMarkup(visible, { page, pageCount, allowVisual }), Boolean(ctx) && allowVisual)
+      reply_markup: packageMarkup(productListMarkup(visible, { page, pageCount, allowVisual }), Boolean(ctx) && allowVisual && !sandboxTransferEnabled(env))
     });
   } catch {
     return sendMessage(env, chatId, "فعلاً کاتالوگ در دسترس نیست. موجودی یا قیمت حدسی نمایش داده نمی‌شود.", { reply_markup: mainMenuMarkup });
@@ -358,12 +369,16 @@ async function showProduct(env, chatId, serviceId) {
   const margin = mode === "sandbox" ? Number(await getSetting(env.DB, "margin_bps", "2000")) : 0;
   const quote = fullSandbox(env) ? makeSandboxStarQuote({product,...await quoteContext(env)}) : null;
   const canBuy = stockInfo(product).key === "available" && (!fullSandbox(env) || Boolean(quote));
-  const details = productDetailsMarkup(serviceId,canBuy?product.available_stock:0);
-  if(phase7Sandbox(env)&&Number(chatId)>0) details.inline_keyboard.push([{text:"🎟 وارد کردن کد تخفیف",callback_data:"cp:enter"}]);
+  const transfer=sandboxTransferEnabled(env);
+  const transferPrice=transfer?transferCatalogPrice(product,await quoteContext(env)):null;
+  const details = productDetailsMarkup(serviceId,!transfer&&canBuy?product.available_stock:0);
+  if(transfer&&transferPrice&&Number(chatId)>0&&/^[A-Za-z0-9_-]{1,48}$/.test(serviceId))
+    details.inline_keyboard.unshift([{text:"🧪 فاکتور تومانی آزمایشی",callback_data:"xpay:open:"+serviceId,style:"primary"}]);
+  if(!transfer&&phase7Sandbox(env)&&Number(chatId)>0) details.inline_keyboard.push([{text:"🎟 وارد کردن کد تخفیف",callback_data:"cp:enter"}]);
   await sendMessage(
     env,
     chatId,
-    productMessage(product, fullSandbox(env) ? offerLabel(quote) : priceView(product,mode,margin)),
+    productMessage(product, transfer ? transferPrice : fullSandbox(env) ? offerLabel(quote) : priceView(product,mode,margin)),
     { reply_markup: details }
   );
 }
@@ -887,6 +902,20 @@ async function handleCallback(env, query) {
   const userId = query.from?.id;
   const allowVisual = query.message?.chat?.type === "private";
   const privateOwner = allowVisual && String(chatId) === String(userId) && Number.isSafeInteger(userId) && userId > 0;
+  if (await handleTransferContactCallback(env,query)) return;
+  if (data.startsWith("trx:")) {
+    if(query.id)await answerCallbackQuery(env,query.id).catch(()=>{});
+    if (await transferCallback(env,query,transferEffects(env))) return;
+  }
+  if (data.startsWith("xpay:")) {
+    await answerCallbackQuery(env,query.id).catch(()=>{});
+    if (await transferInvoiceCallback(env,query,transferDeps(env))) return;
+  }
+  if (sandboxTransferEnabled(env) && (data.startsWith("buy:") || data.startsWith("membership:") || /^pstars:(ok|fail):/.test(data))) {
+    await answerCallbackQuery(env,query.id).catch(()=>{});
+    if(privateOwner) return sendMessage(env,chatId,"این خرید Stars در حالت تست دستی غیرفعال است. محصول را دوباره از فروشگاه باز کن.");
+    return;
+  }
   if (fullSandbox(env) && await handleSandboxStarsCallback(env,query,{
     preCheckout:o=>packagePreCheckout(env,o),
     onDelivered:async o=>{
@@ -939,7 +968,7 @@ async function handleCallback(env, query) {
       }
       return;
     }
-    if (data.startsWith("catx:")) {
+    if (data.startsWith("catx:") && !sandboxTransferEnabled(env)) {
       if (privateOwner) await handlePackageCatalogCallback(env,chatId,data,await packageCatalogDeps(env));
       return;
     }
@@ -1081,6 +1110,11 @@ async function handleMessage(env, message) {
   if (invite) await recordSandboxReferral(env,{chatId,userId,referrerId:invite[1]});
   await ensureUser(env.DB, user);
 
+  if (await handleTransferContactMessage(env,message)) return;
+  if (await transferMessage(env,message,transferEffects(env))) return;
+  if (await transferInvoiceMessage(env,message,transferDeps(env))) return;
+  if (sandboxTransferEnabled(env) && text==="/transferreviews" && inPrivate && userId===String(env.ADMIN_TELEGRAM_ID))
+    return transferCallback(env,{data:"trx:queue:0",from:user,message:{chat:message.chat}},transferEffects(env));
   if (text === "/start" || text === "/start nexora" || invite) return showWelcome(env, chatId);
   if(phase7Sandbox(env)){
     if(inPrivate&&/^\/start p_[A-Za-z0-9_-]{1,54}$/.test(text)) return showProduct(env,chatId,text.slice(9));
@@ -1099,7 +1133,7 @@ async function handleMessage(env, message) {
     if (await adminTicketMessage(env,message)) return;
     if (await handleAdminDossierMessage(env,message)) return;
     if (await packageAdminCommand(env,message,adminDeps(env,chatId,user.id))) return;
-    if (/^\/search(?:@[A-Za-z0-9_]+)?(?:\s|$)/u.test(text)) {
+    if (!sandboxTransferEnabled(env) && /^\/search(?:@[A-Za-z0-9_]+)?(?:\s|$)/u.test(text)) {
       if (inPrivate) return handlePackageCatalogSearch(env,chatId,text,await packageCatalogDeps(env));
       return;
     }

@@ -43,7 +43,7 @@ function fixture(t) {
     assert.equal(res.status,200,await res.text());
     return seen.findLast(s=>s.method==="sendMessage"||s.method==="sendDocument");
   };
-  return {sql,env,seen,member:v=>{membership=v;},message:(id,text,type="private",chat=id,reply_to_message)=>send({message:{message_id:i+1,from:{id},chat:{id:chat,type},text,reply_to_message}}),
+  return {sql,env,seen,send,member:v=>{membership=v;},message:(id,text,type="private",chat=id,reply_to_message)=>send({message:{message_id:i+1,from:{id},chat:{id:chat,type},text,reply_to_message}}),
     cb:(id,data,key="q"+(i+1),chat=id,type="private")=>send({callback_query:{id:key,from:{id},message:{chat:{id:chat,type}},data}})};
 }
 const keys=m=>m.reply_markup?.inline_keyboard?.flat()??[];
@@ -318,4 +318,56 @@ test("phase7 readiness is explicit and phase7 admin tools don't leak to nonowner
   assert.match(seen.findLast(s=>s.method==="sendMessage").text,/خاموش/);
   sql.exec("DROP TABLE sandbox_delivery_resend");
   assert.equal((await health()).ready,false);
+});
+
+test("manual transfer sandbox verifies own contact then creates a fixed toman invoice and mock-delivers once",async t=>{
+  const {sql,env,seen,member,message,cb,send}=fixture(t);
+  env.SANDBOX_TRANSFER_CHECKOUT="YES";env.SANDBOX_PHASE7="YES";
+  await message(1,"/start");await message(3,"/admin");
+  assert.ok(keys(seen.findLast(s=>s.method==="sendMessage")).some(b=>b.callback_data==="trx:queue:0"));
+  const product=await cb(1,"product:DEMO_MUSIC_1M");
+  assert.ok(keys(product).some(b=>b.callback_data==="xpay:open:DEMO_MUSIC_1M"));
+  assert.ok(!keys(product).some(b=>b.callback_data.startsWith("buy:")));
+  await cb(1,"buy:DEMO_MUSIC_1M");
+  assert.equal(sql.prepare("SELECT count(*) n FROM orders").get().n,0);
+  assert.match((await cb(1,"xpay:open:DEMO_MUSIC_1M")).text,/ثبت تماس/);
+  const p=await cb(1,"xreg:consent");
+  assert.equal(p.reply_markup.keyboard[0][0].request_contact,true);
+  await send({message:{message_id:421,from:{id:1},chat:{id:1,type:"private"},contact:{user_id:2,phone_number:"+15550101001"}}});
+  assert.equal(sql.prepare("SELECT step FROM sandbox_transfer_registration").get().step,"phone");
+  const email=await send({message:{message_id:422,from:{id:1},chat:{id:1,type:"private"},contact:{user_id:1,phone_number:"+15550101001"}}});
+  assert.equal(email.reply_markup.force_reply,true);
+  await message(1,"demo@example.com","private",1,{from:{is_bot:true},message_id:seen.indexOf(email)+1,text:email.text});
+  assert.equal(sql.prepare("SELECT step FROM sandbox_transfer_registration").get().step,"complete");
+  const picker=await cb(1,"xpay:open:DEMO_MUSIC_1M");
+  assert.ok(keys(picker).some(b=>b.callback_data==="xpay:2:DEMO_MUSIC_1M"));
+  const click=(id=431)=>send({callback_query:{id:"xf-"+id,from:{id:1},message:{message_id:id,chat:{id:1,type:"private"}},data:"xpay:2:DEMO_MUSIC_1M"}});
+  member("left");
+  assert.match((await click()).text,/عضویت/);
+  assert.equal(sql.prepare("SELECT count(*) n FROM sandbox_transfer_orders").get().n,0);
+  member("member");
+  const invoice=await click();
+  assert.match(invoice.text,/۲۵۰٬۰۰۰|۲۵۰,۰۰۰|۲۵۰۰۰۰/);
+  await click();
+  assert.equal(sql.prepare("SELECT count(*) n FROM sandbox_transfer_orders").get().n,1);
+  const o=sql.prepare("SELECT * FROM sandbox_transfer_orders").get();
+  assert.equal(o.total_toman,250000);
+  assert.equal(o.quantity,2);
+  assert.match(invoice.text,/هیچ پولی واریز نکن/);
+  await cb(2,"trx:upload:"+o.id);
+  assert.equal(sql.prepare("SELECT status FROM sandbox_transfer_reviews").get().status,"awaiting");
+  const upload=await cb(1,"trx:upload:"+o.id);
+  await message(1,"TEST","private",1,{from:{is_bot:true},message_id:seen.indexOf(upload)+1,text:upload.text});
+  assert.equal(sql.prepare("SELECT status FROM sandbox_transfer_reviews").get().status,"received");
+  await cb(2,"trx:approve:"+o.id);
+  assert.equal(sql.prepare("SELECT status FROM sandbox_transfer_reviews").get().status,"received");
+  const confirm=await cb(3,"trx:approve:"+o.id);
+  const ok=keys(confirm).find(b=>b.callback_data.startsWith("trx:ok:")).callback_data;
+  await cb(3,ok);await cb(3,ok);
+  assert.equal(sql.prepare("SELECT status FROM sandbox_transfer_reviews").get().status,"approved");
+  assert.equal(sql.prepare("SELECT status FROM sandbox_transfer_orders").get().status,"fulfilled_mock");
+  assert.equal(seen.filter(x=>x.chat_id===1&&x.text?.includes("NEXORA-MOCK-")).length,1);
+  assert.ok(!JSON.stringify(seen).includes("+15550101001"));
+  assert.ok(!JSON.stringify(seen).includes("demo@example.com"));
+  assert.equal(sql.prepare("SELECT count(*) n FROM orders").get().n,0);
 });

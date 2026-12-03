@@ -102,15 +102,22 @@ export default {
           checks.sandbox_phase7_schema_ready=Number(schema?.n)===8;
         } catch { checks.sandbox_phase7_schema_ready=false; }
       }
+      if (mode==="sandbox" && fullSandbox(env) && env.SANDBOX_TRANSFER_CHECKOUT==="YES") {
+        try {
+          const schema=await env.DB.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE type='table' AND name IN ('sandbox_transfer_registration','sandbox_transfer_orders','sandbox_transfer_reviews')").first();
+          checks.sandbox_transfer_schema_ready=Number(schema?.n)===3;
+        } catch { checks.sandbox_transfer_schema_ready=false; }
+      }
       const ready = checks.database_binding && checks.database_reachable &&
         checks.core_schema_ready && checks.catalog_schema_ready && checks.telegram_bot_token_configured &&
-        checks.webhook_secret_configured && checks.sandbox_package_schema_ready !== false && checks.sandbox_phase7_schema_ready !== false;
+        checks.webhook_secret_configured && checks.sandbox_package_schema_ready !== false && checks.sandbox_phase7_schema_ready !== false && checks.sandbox_transfer_schema_ready !== false;
       const missing = Object.entries(checks)
         .filter(([key, value]) => ["database_binding", "database_reachable", "core_schema_ready", "catalog_schema_ready", "telegram_bot_token_configured"].includes(key) && value !== true)
         .map(([key]) => key);
       if (!checks.webhook_secret_configured) missing.push("webhook_secret_configured");
       if (checks.sandbox_package_schema_ready === false) missing.push("sandbox_package_schema_ready");
       if (checks.sandbox_phase7_schema_ready === false) missing.push("sandbox_phase7_schema_ready");
+      if (checks.sandbox_transfer_schema_ready === false) missing.push("sandbox_transfer_schema_ready");
 
       return json({
         ok: true,
@@ -181,5 +188,10 @@ export default {
     const now = Number.isSafeInteger(controller?.scheduledTime) ? controller.scheduledTime : Date.now();
     await syncSandboxCatalogSnapshot(env,{now});
     await pruneSandboxActionLimits(env,{now});
+    if (env.SANDBOX_TRANSFER_CHECKOUT==="YES") {
+      await env.DB.prepare("DELETE FROM sandbox_transfer_registration WHERE expires_at<=?1").bind(now).run().catch(()=>{});
+      await env.DB.prepare("UPDATE sandbox_transfer_reviews SET file_id=NULL WHERE file_id IS NOT NULL AND COALESCE(reviewed_at,submitted_at) < ?1")
+        .bind(new Date(now-7*24*60*60_000).toISOString()).run().catch(()=>{});
+    }
   }
 };
