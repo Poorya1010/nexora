@@ -9,7 +9,7 @@ const env={APP_MODE:"catalog",LIVE_CATALOG_PUBLIC_APPROVAL:"YES",
   CATALOG_TELEGRAM_WEBHOOK_SECRET:"fixture-webhook-secret-example",CATALOG_TELEGRAM_USERNAME:"NexoraCatalogBot"};
 
 function testSetup(t,extras={}){
-  let now=N,items=0,me=0,fx=0,reply=[],drop=false;
+  let now=N,items=0,me=0,fx=0,reply=[],drop=false,productsOverride=null;
   const e={...env,...extras};
   t.mock.method(globalThis,"fetch",async (u,o)=>{
     const x=new URL(u);
@@ -17,7 +17,7 @@ function testSetup(t,extras={}){
       items++;
       assert.equal(x.pathname,"/api/v1/products");assert.equal(o.method,"GET");assert.equal(o.redirect,"manual");
       assert.equal(o.headers["X-API-Key"],env.LIVE_PAGLU_READONLY_API_KEY);
-      return Response.json({status:"ok",services:[
+      return Response.json({status:"ok",services:productsOverride??[
         {service_id:"p",name:"One Month [brand] https://untrusted.invalid",available_stock:"1",price:"private-price"},
         {service_id:"zero",name:"Sold out",available_stock:0},
         {service_id:"unknown",name:"Unknown",available_stock:null},
@@ -42,7 +42,7 @@ function testSetup(t,extras={}){
   const w=createCatalogWorker({now:()=>now});
   const webhook=(update,{override=e,auth=e.CATALOG_TELEGRAM_WEBHOOK_SECRET}={})=>w.fetch(new Request("https://catalog.invalid/telegram/webhook",{method:"POST",headers:{"X-Telegram-Bot-Api-Secret-Token":auth},body:JSON.stringify(update)}),override);
   const privateMsg=(id,text="/catalog",chat={id:1,type:"private"})=>({update_id:id,message:{text,chat,from:{id:1}}});
-  return {e,w,webhook,privateMsg,reply,dropNext:()=>{drop=true;},fxCount:()=>fx,counts:()=>[me,items],advance:x=>{now+=x;}};
+  return {e,w,webhook,privateMsg,reply,dropNext:()=>{drop=true;},setProducts:v=>{productsOverride=v;},fxCount:()=>fx,counts:()=>[me,items],advance:x=>{now+=x;}};
 }
 test("dedicated catalog reads Paglu once, displays available/zero/unknown, and cannot order",async t=>{
   const f=testSetup(t);
@@ -142,4 +142,26 @@ test("transient catalog send failure allows the same Telegram update to retry",a
   assert.equal((await f.webhook(f.privateMsg(1,"/start"))).status,503);
   assert.equal((await f.webhook(f.privateMsg(1,"/start"))).status,200);
   assert.equal(f.reply.length,1);
+});
+
+test("catalog cards survive stock-only updates and do not open a replacement product",async t=>{
+  const f=testSetup(t);
+  const tap=(id,data)=>f.webhook({update_id:id,callback_query:{id:"q-"+id,data,from:{id:1},message:{chat:{id:1,type:"private"}}}});
+  const initial=[
+    {service_id:"provider-id-not-public",name:"Stable product",available_stock:1},
+    {service_id:"second-sku",name:"Another subscription",available_stock:2}
+  ];
+  f.setProducts(initial);
+  await f.webhook(f.privateMsg(1));
+  const card=f.reply[0].reply_markup.inline_keyboard[0][0];
+  assert.doesNotMatch(JSON.stringify(card),/provider-id-not-public/);
+  f.advance(121000);
+  f.setProducts(initial.map((row,i)=>({...row,available_stock:i===0?0:12})));
+  await tap(2,card.callback_data);
+  assert.match(f.reply[1].text,/Stable product/);assert.match(f.reply[1].text,/ناموجود/);
+  f.advance(121000);
+  f.setProducts([{...initial[0],service_id:"replacement-even-with-same-title"},initial[1]]);
+  await tap(3,card.callback_data);
+  assert.match(f.reply[2].text,/فهرست محصولات تغییر کرده/);
+  assert.doesNotMatch(f.reply[2].text,/جزئیات محصول/);
 });

@@ -1,6 +1,7 @@
 const ENDPOINT="https://lootpaglu.in/api/v1/products";
 const TTL=120_000,BYTES=1_000_000,DEADLINE=6000;
 const proofs=new WeakSet();
+const productRefs=new WeakMap(), selectorCache=new WeakMap();
 const recent=(a,b,ttl)=>Number.isSafeInteger(a)&&Number.isSafeInteger(b)&&a>=0&&b>=a&&b-a<=ttl;
 export function livePagluCatalogReadiness(e={}){
   const catalogMode=e.APP_MODE==="catalog",explicit=e.LIVE_CATALOG_PUBLIC_APPROVAL==="YES";
@@ -21,6 +22,7 @@ function products(b,key){
     const name=normalized(p.name,key),raw=typeof p.available_stock==="string"&&/^\d{1,15}$/.test(p.available_stock)?Number(p.available_stock):p.available_stock;
     const stock=Number.isSafeInteger(raw)&&raw>=0?raw:null;
     const row=name?Object.freeze({name,stock}):null;
+    if(row)productRefs.set(row,id);
     if(!seen.has(id))seen.set(id,row);
     else if(!row||!seen.get(id)||seen.get(id).name!==name||seen.get(id).stock!==stock)conflict.add(id);
   }
@@ -60,3 +62,17 @@ export async function fetchLivePagluCatalog(e={}, {fetchImpl,reserveSlot,now=Dat
   }catch(error){return nope(["TimeoutError","AbortError"].includes(error?.name)?"CATALOG_TIMEOUT":"CATALOG_UNREACHABLE");}
 }
 export const readFreshLivePagluCatalog=(s,now=Date.now())=>proofs.has(s)&&recent(s.observedAt,now,TTL)?s.products:null;
+
+// Public keyboards never contain supplier product IDs. Bind each button to
+// this product, not the current stock numbers of every SKU in the catalog.
+export async function catalogProductSelector(row){
+  const id=productRefs.get(row);
+  if(!id)return null;
+  let selector=selectorCache.get(row);
+  if(!selector){
+    selector=crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(["nexora-catalog-selection-v2",id,row.name])))
+      .then(value=>Array.from(new Uint8Array(value).slice(0,8),n=>n.toString(16).padStart(2,"0")).join(""));
+    selectorCache.set(row,selector);
+  }
+  return selector;
+}
