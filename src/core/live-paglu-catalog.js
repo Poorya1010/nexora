@@ -47,7 +47,7 @@ export async function fetchLivePagluCatalog(e={}, {fetchImpl,reserveSlot,now=Dat
   if(reserveSlot)try{await reserveSlot();}catch{return nope("CATALOG_RATE_LIMIT");}
   try{
     const t=now(),key=e.LIVE_PAGLU_READONLY_API_KEY;
-    const res=await fetchImpl(ENDPOINT,{method:"GET",redirect:"error",headers:{Accept:"application/json","Cache-Control":"no-cache","X-API-Key":key},signal:AbortSignal.timeout(DEADLINE)});
+    const res=await fetchImpl(ENDPOINT,{method:"GET",redirect:"manual",headers:{Accept:"application/json","Cache-Control":"no-cache","X-API-Key":key},signal:AbortSignal.timeout(DEADLINE)});
     if(res?.status!==200||res.redirected||(res.url&&res.url!==ENDPOINT))return nope(res?.status===429?"CATALOG_RATE_LIMIT":"CATALOG_UNAVAILABLE");
     const rows=products(await boundedJSON(res),key),observedAt=now();
     if(!rows||!recent(t,observedAt,DEADLINE))return nope("CATALOG_INVALID");
