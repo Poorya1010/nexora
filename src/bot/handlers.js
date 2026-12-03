@@ -4,7 +4,7 @@ import { SANDBOX_PRODUCTS, createSandboxOrder, createSandboxDelivery } from "../
 import { createPagluClient } from "../integrations/paglu.js";
 import { reserveSupplierSlot } from "../integrations/supplier-rate-limit.js";
 import { answerCallbackQuery, getChatMember, getMe, sendMessage, sendWelcomePhoto, sendCatalogWidget } from "../integrations/telegram.js";
-import { adminMenuMarkup, mainMenuMarkup, productDetailsMarkup, productListMarkup } from "./keyboards.js";
+import { adminMenuMarkup, sandboxAdminMenuMarkup, mainMenuMarkup, productDetailsMarkup, productListMarkup } from "./keyboards.js";
 
 import { BRAND, CATALOG_PAGE_SIZE, countFa, previewDeliveryNotice, sandboxReceipt, summarizeOrders, welcomeText } from "./brand.js";
 
@@ -681,6 +681,12 @@ async function showOwnOrders(env, chatId, userId) {
   });
 }
 
+function showAlertPreview(env, chatId) {
+  // Destination is the current private chat, never the configured alert channel.
+  // Preview and optional test posting use the same static, synthetic template.
+  return sendMessage(env, chatId, previewDeliveryNotice());
+}
+
 async function handleCallback(env, query) {
   const data = String(query.data || "");
   const chatId = query.message?.chat?.id;
@@ -751,6 +757,12 @@ async function handleCallback(env, query) {
     return reply;
   }
 
+  if (data === "admin:alertpreview") {
+    if (!allowVisual || String(chatId) !== String(userId) ||
+        String(userId) !== String(env.ADMIN_TELEGRAM_ID || "") || resolveAppMode(env) !== "sandbox") return;
+    return showAlertPreview(env, chatId);
+  }
+
   if (data === "admin:tickets") {
     if (query.message?.chat?.type !== "private" || String(userId) !== String(env.ADMIN_TELEGRAM_ID || "")) return;
     return adminTickets(env, chatId);
@@ -793,11 +805,20 @@ async function handleMessage(env, message) {
 
   if (text === "/start" || text === "/start nexora") return showWelcome(env, chatId);
 
+  // This generic sample can be previewed without granting admin access.
+  if (text === "/alertpreview") {
+    if (resolveAppMode(env) !== "sandbox" || message.chat.type !== "private" || String(chatId) !== userId) return;
+    return showAlertPreview(env, chatId);
+  }
+
   if (text === "/admin") {
     if (userId !== String(env.ADMIN_TELEGRAM_ID || "")) {
       return sendMessage(env, chatId, "دسترسی غیرمجاز.");
     }
-    return sendMessage(env, chatId, "پنل مدیریت NEXORA", { reply_markup: adminMenuMarkup });
+    const previewAvailable = resolveAppMode(env) === "sandbox" && message.chat.type === "private";
+    return sendMessage(env, chatId, "پنل مدیریت NEXORA", {
+      reply_markup: previewAvailable ? sandboxAdminMenuMarkup : adminMenuMarkup
+    });
   }
 
   if (/^\/(tickets|ticket|replyticket|closeticket)(?:\s|$)/u.test(text)) {

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import worker from "../src/index.js";
+import { previewDeliveryNotice } from "../src/bot/brand.js";
 
 test("sandbox purchase uses the Telegram entry point, freezes price, and never contacts the supplier", async t => {
   const sql = new DatabaseSync(":memory:");
@@ -30,6 +31,7 @@ test("sandbox purchase uses the Telegram entry point, freezes price, and never c
   let membershipChecks = 0;
   const alertsChat = "-1001234";
   let enableTestAlerts = false;
+  let mode = "sandbox";
   t.mock.method(globalThis, "fetch", async (url, opts) => {
     const endpoint = new URL(url);
     assert.equal(endpoint.hostname, "api.telegram.org");
@@ -52,12 +54,12 @@ test("sandbox purchase uses the Telegram entry point, freezes price, and never c
       method: "POST",
       headers: { "X-Telegram-Bot-Api-Secret-Token": "sandbox-secret" },
       body: JSON.stringify({ update_id: ++nextId, ...update })
-    }), { DB, APP_MODE: "sandbox", ADMIN_TELEGRAM_ID: "2", SANDBOX_ALERTS_CHAT_ID: alertsChat, SANDBOX_ALERTS_ENABLED: enableTestAlerts ? "YES" : "NO", TELEGRAM_BOT_TOKEN: "mock", TELEGRAM_WEBHOOK_SECRET: "sandbox-secret" });
+    }), { DB, APP_MODE: mode, LIVE_MODE_APPROVED: "YES", ADMIN_TELEGRAM_ID: "2", SANDBOX_ALERTS_CHAT_ID: alertsChat, SANDBOX_ALERTS_ENABLED: enableTestAlerts ? "YES" : "NO", TELEGRAM_BOT_TOKEN: "mock", TELEGRAM_WEBHOOK_SECRET: "sandbox-secret" });
     assert.equal(result.status, 200);
     return sent.at(-1);
   }
   const chat = id => ({ id, type: "private" });
-  const message = (text, id = 1) => send({ message: { from: { id }, chat: chat(id), text } });
+  const message = (text, id = 1, target = chat(id)) => send({ message: { from: { id }, chat: target, text } });
   const callback = (data, id = 1, target = chat(id)) =>
     send({ callback_query: { id: String(nextId), from: { id }, message: { chat: target }, data } });
   const orders = () => sql.prepare("SELECT * FROM orders ORDER BY rowid").all();
@@ -132,4 +134,25 @@ test("sandbox purchase uses the Telegram entry point, freezes price, and never c
   assert.match(saved.text, /۲۰۰ واحد آزمایشی/);
   assert.ok(saved.text.includes(JSON.parse(orders()[1].delivered_products_json)[0]));
   assert.equal(sent.filter(item => item.chat_id === alertsChat).length, 1, "reading receipts never posts alerts");
+
+  const sample = await message("/alertpreview");
+  assert.equal(sample.chat_id, 1);
+  assert.equal(sample.text, notices[0].text);
+  assert.equal(sample.text, previewDeliveryNotice());
+  const admin = await message("/admin", 2);
+  assert.ok(admin.reply_markup.inline_keyboard.flat().some(button => button.callback_data === "admin:alertpreview"));
+  const adminSample = await callback("admin:alertpreview", 2);
+  assert.equal(adminSample.chat_id, 2);
+  assert.equal(adminSample.text, sample.text);
+  const sentBeforeRestrictedCases = sent.length;
+  await callback("admin:alertpreview", 1);
+  await callback("admin:alertpreview", 2, group);
+  await callback("admin:alertpreview", 2, chat(1));
+  await message("/alertpreview", 1, group);
+  mode = "live";
+  await callback("admin:alertpreview", 2);
+  await message("/alertpreview", 1);
+  assert.equal(sent.length, sentBeforeRestrictedCases);
+  assert.equal(orders().length, 3);
+  assert.equal(sent.filter(item => item.chat_id === alertsChat).length, 1, "preview never posts to configured destination");
 });
