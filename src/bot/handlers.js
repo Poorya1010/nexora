@@ -1,3 +1,7 @@
+import { handleTransferWalletCallback,handleTransferWalletMessage,notifyWalletTopupIfAny } from "./transfer-wallet-ui.js";
+import { recordTransferReferral,showTransferReferrals,completeTransferReferral } from "./transfer-referrals.js";
+import { fetchPagluCatalogStage,pagluCatalogReadiness,readFreshPagluCatalog } from "../core/paglu-catalog-stage.js";
+import { handlePagluCatalogPreviewCallback,pagluCatalogPreviewButton } from "./paglu-catalog-preview.js";
 import { inspectSandboxTransferRate } from "../core/transfer-rate.js";
 import { handleBuyerTransferOrderCallback,showBuyerTransferOrders } from "./transfer-order-history.js";
 import { sandboxTransferEnabled,transferCatalogPrice,transferInvoiceCallback,transferInvoiceMessage,fulfillMockTransfer } from "./transfer-checkout.js";
@@ -178,8 +182,9 @@ async function getManualProducts(env) {
 
 async function quoteContext(env) {
   const snapshot = await readSandboxCatalogSnapshot(env) || await syncSandboxCatalogSnapshot(env);
-  const marginBps = Number(await getSetting(env.DB, "margin_bps", "2000"));
-  return { snapshot, marginBps };
+  const transfer=sandboxTransferEnabled(env);
+  const marginBps=Number(await getSetting(env.DB,transfer?"sandbox_toman_margin_bps":"margin_bps",transfer?"1000":"2000"));
+  return { snapshot,marginBps };
 }
 function filteredDemo(product, snapshot) {
   const fresh = Number.isSafeInteger(snapshot?.syncedAt) && snapshot.syncedAt <= Date.now() &&
@@ -201,14 +206,38 @@ function couponDeps(env) {
     }
   };
 }
+const pagluCache=new WeakMap();
+async function loadPagluCatalog(env){
+  if(!pagluCatalogReadiness(env).enabled)return {ok:false};
+  const key=env.DB;
+  if(!key)return {ok:false};
+  let ctx=pagluCache.get(key);
+  if(ctx?.value&&readFreshPagluCatalog(ctx.value.snapshot))return ctx.value;
+  if(ctx?.active)return ctx.active;
+  ctx={};pagluCache.set(key,ctx);
+  ctx.active=fetchPagluCatalogStage(env,{fetchImpl:globalThis.fetch,reserveSlot:()=>reserveSupplierSlot(env.DB)}).then(v=>{
+    if(v.ok)ctx.value=v;return v;
+  }).finally(()=>{ctx.active=null;});
+  return ctx.active;
+}
+function withPagluPreview(env,markup,privateChat){
+  return privateChat&&pagluCatalogReadiness(env).enabled
+    ? {...markup,inline_keyboard:[...markup.inline_keyboard,[pagluCatalogPreviewButton()]]}:markup;
+}
 const transferDeps=env=>({
   find:id=>findProduct(env,id),context:()=>quoteContext(env),
   contact:id=>hasTransferContactRegistration(env,id),
   register:(c,id)=>sendTransferContactRegistrationPrompt(env,c,id),
+  topupAllowed:async id=>!(await sandboxMaintenanceEnabled(env))&&await consumeSandboxAction(env,{actorId:id,action:"synthetic-topup",limit:5}),
+  onFulfilled:id=>completeTransferReferral(env,id),
   allowed:async id=>!(await sandboxMaintenanceEnabled(env)) &&
     await consumeSandboxAction(env,{actorId:id,action:"purchase"}) && await isChannelMember(env,id).catch(()=>false)
 });
-const transferEffects=env=>({onApproved:(_env,id)=>fulfillMockTransfer(env,id,transferDeps(env))});
+const transferEffects=env=>({onApproved:async(_env,id)=>{
+  if(await notifyWalletTopupIfAny(env,id,{}))return;
+  await fulfillMockTransfer(env,id,transferDeps(env));
+  await completeTransferReferral(env,id);
+}});
 function offerLabel(quote) {
   if (!quote) return null;
   const num = countFa(quote.amountXtr);
@@ -354,7 +383,7 @@ async function showProducts(env, chatId, requestedPage = 0, { allowVisual = fals
       "", lines.join("\n\n"), ...offers, "", "برای دیدن شرایط و شروع خرید، محصول را انتخاب کن."
     ].join("\n");
     return await sendMessage(env, chatId, message, {
-      reply_markup: packageMarkup(productListMarkup(visible, { page, pageCount, allowVisual }), Boolean(ctx) && allowVisual && !sandboxTransferEnabled(env))
+      reply_markup: withPagluPreview(env,packageMarkup(productListMarkup(visible, { page, pageCount, allowVisual }), Boolean(ctx) && allowVisual && !sandboxTransferEnabled(env)),allowVisual)
     });
   } catch {
     return sendMessage(env, chatId, "فعلاً کاتالوگ در دسترس نیست. موجودی یا قیمت حدسی نمایش داده نمی‌شود.", { reply_markup: mainMenuMarkup });
@@ -839,7 +868,7 @@ const awardIds = o => ({orderId:o.id,userId:o.telegram_id});
 function adminDeps(env,chatId,userId) {
   return {
     getSnapshot:()=>readSandboxCatalogSnapshot(env),
-    getMargin:async()=>Number(await getSetting(env.DB,"margin_bps","2000")),
+    getMargin:async()=>(await quoteContext(env)).marginBps,
     setMaintenance:enabled=>env.DB.batch([
       env.DB.prepare(`INSERT INTO app_settings(setting_key,setting_value,updated_by,updated_at) VALUES('maintenance_mode',?1,?2,?3)
         ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_by=excluded.updated_by,updated_at=excluded.updated_at`)
@@ -904,6 +933,8 @@ async function handleCallback(env, query) {
   const userId = query.from?.id;
   const allowVisual = query.message?.chat?.type === "private";
   const privateOwner = allowVisual && String(chatId) === String(userId) && Number.isSafeInteger(userId) && userId > 0;
+  if (await handlePagluCatalogPreviewCallback(env,query,{loadSnapshot:loadPagluCatalog,allowCatalog:actorId=>consumeSandboxAction(env,{actorId,action:"paglu-preview",limit:12})}))return;
+  if (await handleTransferWalletCallback(env,query,transferDeps(env)))return;
   if (await handleBuyerTransferOrderCallback(env,query)) return;
   if (await handleTransferContactCallback(env,query)) return;
   if (data.startsWith("trx:")) {
@@ -1095,8 +1126,8 @@ async function handleCallback(env, query) {
       return sendMessage(env, chatId, "دسترسی غیرمجاز.");
     }
     if (data === "admin:margin") {
-      const bps = Number(await getSetting(env.DB, "margin_bps", "2000"));
-      return sendMessage(env, chatId, `حاشیه سود واقعی فعلی: ${marginBpsToPercent(bps)}٪\nبرای تغییر از دستور /setmargin 20 استفاده کن.`);
+      const bps = (await quoteContext(env)).marginBps;
+      return sendMessage(env, chatId, `حاشیه سود فعلی: ${marginBpsToPercent(bps)}٪\nبرای تغییر از دستور /setmargin 20 استفاده کن.`);
     }
     if (data === "admin:sandbox") {
       return sendMessage(env, chatId, "محیط آزمایش از تنظیم APP_MODE=sandbox فعال می‌شود. سفارش، پرداخت و تحویل آزمایشی به سرویس واقعی وصل نمی‌شوند.");
@@ -1114,12 +1145,17 @@ async function handleMessage(env, message) {
 
   const inPrivate = message.chat.type==="private" && String(chatId)===userId;
   const invite = fullSandbox(env) && inPrivate ? /^\/start ref_([1-9]\d{0,15})$/.exec(text) : null;
-  if (invite) await recordSandboxReferral(env,{chatId,userId,referrerId:invite[1]});
+  if(invite){
+    const attrs={chatId,userId,referrerId:invite[1]};
+    if(sandboxTransferEnabled(env))await recordTransferReferral(env,attrs);
+    else await recordSandboxReferral(env,attrs);
+  }
   await ensureUser(env.DB, user);
 
   if (await handleTransferContactMessage(env,message)) return;
   if (await transferMessage(env,message,transferEffects(env))) return;
   if (await transferInvoiceMessage(env,message,transferDeps(env))) return;
+  if (await handleTransferWalletMessage(env,message,transferDeps(env))) return;
   if (text==="/transferrate") {
     if(!sandboxTransferEnabled(env)||!inPrivate||userId!==String(env.ADMIN_TELEGRAM_ID))return;
     // One read-only sample; does not change the rate used by invoices.
@@ -1226,7 +1262,7 @@ async function handleMessage(env, message) {
   }
 
   if (text.startsWith("/setmargin")) {
-    if (userId !== String(env.ADMIN_TELEGRAM_ID || "")) {
+    if (!inPrivate || userId !== String(env.ADMIN_TELEGRAM_ID || "")) {
       return sendMessage(env, chatId, "دسترسی غیرمجاز.");
     }
     const value = text.split(/\s+/)[1];
@@ -1235,9 +1271,11 @@ async function handleMessage(env, message) {
     }
     try {
       const bps = parseMarginPercentToBps(value);
-      await setSetting(env.DB, "margin_bps", bps, userId);
-      await writeAudit(env.DB, userId, "margin.updated", "app_setting", "margin_bps", { margin_bps: bps });
-      return sendMessage(env, chatId, `حاشیه سود واقعی به ${marginBpsToPercent(bps)}٪ تغییر کرد. این مقدار روی سفارش‌های جدید اعمال می‌شود.`);
+      const transfer=sandboxTransferEnabled(env);
+      const key=transfer?"sandbox_toman_margin_bps":"margin_bps";
+      await setSetting(env.DB,key,bps,userId);
+      await writeAudit(env.DB,userId,"margin.updated","app_setting",key,{margin_bps:bps});
+      return sendMessage(env,chatId,"حاشیه سود "+(transfer?"فاکتور تومانی آزمایشی ":"")+"به "+marginBpsToPercent(bps)+"٪ تغییر کرد. این مقدار فقط روی سفارش‌های جدید اعمال می‌شود.");
     } catch {
       return sendMessage(env, chatId, "درصد نامعتبر است. عددی از ۰ تا کمتر از ۱۰۰ با حداکثر دو رقم اعشار وارد کن.");
     }
@@ -1285,6 +1323,7 @@ async function handleMessage(env, message) {
 
   if (text === "🎁 دعوت و کسب اعتبار") {
     if (!inPrivate) return;
+    if(sandboxTransferEnabled(env))return showTransferReferrals(env,chatId,userId);
     if (fullSandbox(env)) return showSandboxReferral(env,chatId,userId);
     try {
       const bot = await getMe(env);
@@ -1295,6 +1334,7 @@ async function handleMessage(env, message) {
   }
 
   if (text === "📘 راهنمای استفاده") {
+    if(sandboxTransferEnabled(env))return sendMessage(env,chatId,"📘 راهنمای نکسورای آزمایشی\nمحصول نمونه را انتخاب کن، فاکتور تومانی بگیر و رسید نمونه ثبت کن یا از موجودی نمونهٔ کیف پول استفاده کن. هیچ وجهی واریز نکن.",{reply_markup:mainMenuMarkup});
     if(fullSandbox(env)) return sendMessage(env,chatId,[
       "📘 راهنمای نکسورا | نسخهٔ آزمایشی",
       "• پیدا کردن محصول: «خرید محصول» ← دسته‌بندی یا /search",

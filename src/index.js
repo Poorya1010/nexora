@@ -108,9 +108,10 @@ export default {
           const schema=await env.DB.prepare(`SELECT
             (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('sandbox_transfer_registration','sandbox_transfer_orders','sandbox_transfer_reviews')) tables,
             (SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='sandbox_transfer_review_unique_fixture_ref') unique_refs,
-            (SELECT COUNT(*) FROM pragma_table_info('sandbox_transfer_reviews') WHERE name IN ('synthetic_bank_ref','confirmed_toman','exception_kind')) columns
+            (SELECT COUNT(*) FROM pragma_table_info('sandbox_transfer_reviews') WHERE name IN ('synthetic_bank_ref','confirmed_toman','exception_kind')) columns,
+            (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('sandbox_toman_wallet_entries','sandbox_transfer_referral_milestones')) growth_tables
           `).first();
-          checks.sandbox_transfer_schema_ready=Number(schema?.tables)===3&&Number(schema?.unique_refs)===1&&Number(schema?.columns)===3;
+          checks.sandbox_transfer_schema_ready=Number(schema?.tables)===3&&Number(schema?.unique_refs)===1&&Number(schema?.columns)===3&&Number(schema?.growth_tables)===2;
         } catch { checks.sandbox_transfer_schema_ready=false; }
       }
       const ready = checks.database_binding && checks.database_reachable &&
