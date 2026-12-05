@@ -18,7 +18,7 @@ function testSetup(t,extras={}){
       assert.equal(x.pathname,"/api/v1/products");assert.equal(o.method,"GET");assert.equal(o.redirect,"manual");
       assert.equal(o.headers["X-API-Key"],env.LIVE_PAGLU_READONLY_API_KEY);
       return Response.json({status:"ok",services:[
-        {service_id:"p",name:"One Month [brand] https://untrusted.invalid",available_stock:"1",price:"private-price"},
+        {service_id:"p",name:"One Month [brand] https://untrusted.invalid",available_stock:"1",price:"private-price",prices:{upiPrice:"120.05",cryptoPrice:"0.00500001"}},
         {service_id:"zero",name:"Sold out",available_stock:0},
         {service_id:"unknown",name:"Unknown",available_stock:null},
         {service_id:"reflected",name:e.LIVE_PAGLU_READONLY_API_KEY,available_stock:200}
@@ -142,4 +142,36 @@ test("transient catalog send failure allows the same Telegram update to retry",a
   assert.equal((await f.webhook(f.privateMsg(1,"/start"))).status,503);
   assert.equal((await f.webhook(f.privateMsg(1,"/start"))).status,200);
   assert.equal(f.reply.length,1);
+});
+
+test("opted-in product cards show exact source prices, no markup or checkout",async t=>{
+  const f=testSetup(t,{CATALOG_SOURCE_PRICES:"YES",CATALOG_NOBITEX_READONLY:"YES",CATALOG_NOBITEX_ORDERBOOK_UNIT:"IRR"});
+  await f.webhook(f.privateMsg(1,"/catalog"));
+  const tap=(id,data,override=f.e)=>f.webhook({update_id:id,callback_query:{id:"q"+id,data,from:{id:1},message:{chat:{id:1,type:"private"}}}},{override});
+  const buttons=f.reply[0].reply_markup.inline_keyboard;
+  await tap(2,buttons[0][0].callback_data);
+  assert.match(f.reply[1].text,/۱۲۰٫۰۵ روپیه/);
+  assert.match(f.reply[1].text,/۰٫۰۰۵۰۰۰۰۱/);
+  assert.match(f.reply[1].text,/فاکتور و خرید فعال نیست/);
+  await tap(3,buttons[1][0].callback_data);
+  assert.match(f.reply[2].text,/قیمت اعلام نشده/);
+  assert.equal(f.fxCount(),0);
+  const off={...f.e,CATALOG_SOURCE_PRICES:"NO"};
+  await tap(4,buttons[0][0].callback_data,off);
+  assert.doesNotMatch(f.reply[3].text,/۱۲۰|۰۰۵۰۰۰۰۱/);
+  assert.equal(f.counts()[1],2);
+});
+test("supplier price precision, zero, missing values and conflicting duplicates",async()=>{
+  const services=[
+    {service_id:"p",name:"Exact",available_stock:2,prices:{upiPrice:"123.4500",cryptoPrice:0}},
+    {service_id:"q",name:"Missing",available_stock:0,prices:{upiPrice:"1e3",cryptoPrice:null}},
+    {service_id:"r",name:"Duplicate",available_stock:1,prices:{upiPrice:1}},
+    {service_id:"r",name:"Duplicate",available_stock:1,prices:{upiPrice:2}},
+    {service_id:"s",name:"Untrusted price",available_stock:1,prices:{upiPrice:"https://bad.invalid"}}
+  ];
+  const fetchImpl=async()=>Response.json({services});
+  const on=await fetchLivePagluCatalog({...env,CATALOG_SOURCE_PRICES:"YES"},{fetchImpl,now:()=>N});
+  assert.deepEqual(on.snapshot.products.map(x=>x.prices),[{upi:"123.45",crypto:"0"},{upi:null,crypto:null},{upi:null,crypto:null}]);
+  const off=await fetchLivePagluCatalog(env,{fetchImpl,now:()=>N});
+  assert.ok(off.snapshot.products.every(x=>!Object.hasOwn(x,"prices")));
 });

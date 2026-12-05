@@ -27,6 +27,22 @@ const B=(text,callback_data)=>({text,callback_data});
 const HOME="🏠 صفحه اصلی",PRODUCTS="🛍️ محصولات",HELP="ℹ️ راهنمای خرید";
 const keyboard=(operator,demo=false)=>({reply_markup:{keyboard:[[{text:PRODUCTS},{text:HELP}],[{text:HOME},...(operator?[{text:"⚙️ مدیریت"}]:[])],...(demo?[[{text:"🧪 نسخهٔ آزمایشی"}]]:[])],resize_keyboard:true,is_persistent:true,input_field_placeholder:"یک گزینه را انتخاب کن"}});
 const buttons=(rows)=>({link_preview_options:{is_disabled:true},reply_markup:{inline_keyboard:rows}});
+const exactFa = value => {
+  if(typeof value!=="string"||!/^\d{1,11}(?:\.\d{1,8})?$/.test(value))return null;
+  const [whole,frac]=value.split(".");
+  const f=new Intl.NumberFormat("fa-IR");
+  return f.format(BigInt(whole))+(frac?"٫"+frac.replace(/[0-9]/g,d=>"۰۱۲۳۴۵۶۷۸۹"[Number(d)]):"");
+};
+const supplierPriceLines=(item,withPrices)=>{
+  if(!withPrices)return "قیمت و خرید در این نسخه فعال نیست.";
+  const upi=exactFa(item.prices?.upi), cryptoPrice=exactFa(item.prices?.crypto);
+  return [
+    "قیمت اعلامی پگلو (بدون سود یا تبدیل ارز):",
+    upi===null?"UPI: قیمت اعلام نشده":"UPI: "+upi+" روپیهٔ هند",
+    cryptoPrice===null?"رمزارزی: قیمت اعلام نشده":"رمزارزی: "+cryptoPrice+" (واحد در مستند API مشخص نشده)",
+    "این قیمت‌ها مرجع‌اند؛ فاکتور و خرید فعال نیست."
+  ].join("\n");
+};
 const stockLine=(stock)=>stock===null?"⚪ موجودی گزارش نشده":stock===0?"🔴 ناموجود":"🟢 موجود: "+countFa(stock);
 const productLabel=(p)=>[p.stock===null?"⚪":p.stock===0?"🔴":"🟢",Array.from(p.name).slice(0,40).join("")+(Array.from(p.name).length>40?"…":"")].join(" ");
 async function selectionKey(products){
@@ -58,7 +74,7 @@ export function createCatalogWorker({catalogFetch=fetchLivePagluCatalog,now=Date
   const handled=new Map();
   const buckets=new Map();
   let identity,identityPending,readPending,snapshot,lastRead=0;
-  let catalogScope=null,ratePending,lastRate=null,lastRateAttempt=null;
+  let catalogScope=null,snapshotPrices=false,ratePending,lastRate=null,lastRateAttempt=null;
   async function rateForOperator(e){
     if(e.CATALOG_NOBITEX_READONLY!=="YES"||e.CATALOG_NOBITEX_ORDERBOOK_UNIT!=="IRR")return {status:"off"};
     const t=now();
@@ -99,8 +115,9 @@ export function createCatalogWorker({catalogFetch=fetchLivePagluCatalog,now=Date
   }
   async function items(e){
     // Refuse to reuse a branded snapshot if its dedicated credential has changed.
-    if(catalogScope!==e.LIVE_PAGLU_READONLY_API_KEY){
-      catalogScope=e.LIVE_PAGLU_READONLY_API_KEY;snapshot=null;lastRead=0;readPending=null;
+    const withPrices=e.CATALOG_SOURCE_PRICES==="YES";
+    if(catalogScope!==e.LIVE_PAGLU_READONLY_API_KEY||snapshotPrices!==withPrices){
+      catalogScope=e.LIVE_PAGLU_READONLY_API_KEY;snapshotPrices=withPrices;snapshot=null;lastRead=0;readPending=null;
     }
     const cached=snapshot&&readFreshLivePagluCatalog(snapshot,now());
     if(cached)return cached;
@@ -110,7 +127,7 @@ export function createCatalogWorker({catalogFetch=fetchLivePagluCatalog,now=Date
     const task=(async()=>{
       lastRead=now();
       const r=await catalogFetch(e,{fetchImpl:globalThis.fetch,reserveSlot:async()=>{},now});
-      if(!r?.ok||scoped!==catalogScope)return null;
+      if(!r?.ok||scoped!==catalogScope||withPrices!==snapshotPrices)return null;
       snapshot=r.snapshot;
       return readFreshLivePagluCatalog(snapshot,now());
     })();
@@ -201,7 +218,7 @@ export function createCatalogWorker({catalogFetch=fetchLivePagluCatalog,now=Date
     if(card){
       const j=Number(card[2]),item=products[j];
       if(!item||card[1]!==key)return reply("فهرست محصولات تغییر کرده. دوباره از فهرست انتخاب کن.",buttons([[B(PRODUCTS,"nxc:0"),B(HOME,"nxc:home")]]));
-      return reply("✦ جزئیات محصول\n\n"+item.name+"\n"+stockLine(item.stock)+"\n\nموجودی ممکن است تا دو دقیقه پیش بررسی شده باشد. قیمت و خرید در این نسخه فعال نیست.",buttons([[B("‹ برگشت به فهرست","nxc:"+Math.floor(j/size)),B(HOME,"nxc:home")]]));
+      return reply("✦ جزئیات محصول\n\n"+item.name+"\n"+stockLine(item.stock)+"\n\n"+supplierPriceLines(item,e.CATALOG_SOURCE_PRICES==="YES")+"\nموجودی و قیمت ممکن است تا دو دقیقه پیش بررسی شده باشند.",buttons([[B("‹ برگشت به فهرست","nxc:"+Math.floor(j/size)),B(HOME,"nxc:home")]]));
     }
     const i=Math.min(p?Number(p[1]):0,pages-1),start=i*size;
     const nav=[...(i>0?[B("‹ قبلی","nxc:"+(i-1))]:[]),...(i+1<pages?[B("بعدی ›","nxc:"+(i+1))]:[])];
