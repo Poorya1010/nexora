@@ -33,18 +33,25 @@ const exactFa = value => {
   const f=new Intl.NumberFormat("fa-IR");
   return f.format(BigInt(whole))+(frac?"٫"+frac.replace(/[0-9]/g,d=>"۰۱۲۳۴۵۶۷۸۹"[Number(d)]):"");
 };
-const supplierPriceLines=(item,withPrices)=>{
+const supplierPriceLines=(item,withPrices,usdt)=>{
   if(!withPrices)return "قیمت و خرید در این نسخه فعال نیست.";
   const upi=exactFa(item.prices?.upi), cryptoPrice=exactFa(item.prices?.crypto);
   return [
     "قیمت اعلامی پگلو (بدون سود یا تبدیل ارز):",
     upi===null?"UPI: قیمت اعلام نشده":"UPI: "+upi+" روپیهٔ هند",
-    cryptoPrice===null?"رمزارزی: قیمت اعلام نشده":"رمزارزی: "+cryptoPrice+" (واحد در مستند API مشخص نشده)",
+    cryptoPrice===null?"رمزارزی: قیمت اعلام نشده":"رمزارزی: "+cryptoPrice+(usdt?" USDT":" (واحد در مستند API مشخص نشده)"),
     "این قیمت‌ها مرجع‌اند؛ فاکتور و خرید فعال نیست."
   ].join("\n");
 };
 const stockLine=(stock)=>stock===null?"⚪ موجودی گزارش نشده":stock===0?"🔴 ناموجود":"🟢 موجود: "+countFa(stock);
-const productLabel=(p)=>[p.stock===null?"⚪":p.stock===0?"🔴":"🟢",Array.from(p.name).slice(0,40).join("")+(Array.from(p.name).length>40?"…":"")].join(" ");
+const productLabel=(p,withPrices,usdt)=>{
+  const mark=p.stock===null?"⚪":p.stock===0?"🔴":"🟢";
+  const upi=withPrices?exactFa(p.prices?.upi):null, cryptoPrice=withPrices&&usdt?exactFa(p.prices?.crypto):null;
+  const price=[upi===null?"":"₹"+upi,cryptoPrice===null?"":cryptoPrice+" USDT"].filter(Boolean).join(" | ");
+  const limit=price?Math.max(14,58-Array.from(price).length):40;
+  const name=Array.from(p.name);
+  return mark+" "+name.slice(0,limit).join("")+(name.length>limit?"…":"")+(price?" · "+price:"");
+};
 async function selectionKey(products){
   const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(products)));
   return Array.from(new Uint8Array(b).slice(0,8),n=>n.toString(16).padStart(2,"0")).join("");
@@ -218,11 +225,11 @@ export function createCatalogWorker({catalogFetch=fetchLivePagluCatalog,now=Date
     if(card){
       const j=Number(card[2]),item=products[j];
       if(!item||card[1]!==key)return reply("فهرست محصولات تغییر کرده. دوباره از فهرست انتخاب کن.",buttons([[B(PRODUCTS,"nxc:0"),B(HOME,"nxc:home")]]));
-      return reply("✦ جزئیات محصول\n\n"+item.name+"\n"+stockLine(item.stock)+"\n\n"+supplierPriceLines(item,e.CATALOG_SOURCE_PRICES==="YES")+"\nموجودی و قیمت ممکن است تا دو دقیقه پیش بررسی شده باشند.",buttons([[B("‹ برگشت به فهرست","nxc:"+Math.floor(j/size)),B(HOME,"nxc:home")]]));
+      return reply("✦ جزئیات محصول\n\n"+item.name+"\n"+stockLine(item.stock)+"\n\n"+supplierPriceLines(item,e.CATALOG_SOURCE_PRICES==="YES",e.CATALOG_PAGLU_CRYPTO_UNIT==="USDT")+"\nموجودی و قیمت ممکن است تا دو دقیقه پیش بررسی شده باشند.",buttons([[B("‹ برگشت به فهرست","nxc:"+Math.floor(j/size)),B(HOME,"nxc:home")]]));
     }
     const i=Math.min(p?Number(p[1]):0,pages-1),start=i*size;
     const nav=[...(i>0?[B("‹ قبلی","nxc:"+(i-1))]:[]),...(i+1<pages?[B("بعدی ›","nxc:"+(i+1))]:[])];
-    const tiles=products.slice(start,start+size).map((item,offset)=>[B(productLabel(item),"nxc:item:"+key+":"+(start+offset))]);
+    const tiles=products.slice(start,start+size).map((item,offset)=>[B(productLabel(item,e.CATALOG_SOURCE_PRICES==="YES",e.CATALOG_PAGLU_CRYPTO_UNIT==="USDT"),"nxc:item:"+key+":"+(start+offset))]);
     return reply(["🛍️ محصولات نکسورا","صفحهٔ "+countFa(i+1)+" از "+countFa(pages),
       tiles.length?"روی نام محصول بزن تا جزئیات و موجودی‌اش را ببینی.\n🟢 موجود · 🔴 ناموجود · ⚪ نامشخص":"هیچ محصولی برای نمایش برنگشت."
     ].join("\n\n"),buttons([...tiles,...(nav.length?[nav]:[]),[B("نمایش دوباره","nxc:"+i),B(HOME,"nxc:home")]]));

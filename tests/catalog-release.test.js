@@ -175,3 +175,13 @@ test("supplier price precision, zero, missing values and conflicting duplicates"
   const off=await fetchLivePagluCatalog(env,{fetchImpl,now:()=>N});
   assert.ok(off.snapshot.products.every(x=>!Object.hasOwn(x,"prices")));
 });
+
+test("list uses the Paglu-style dual price only when the crypto unit is explicitly confirmed",async t=>{
+  const f=testSetup(t,{CATALOG_SOURCE_PRICES:"YES"});
+  await f.webhook(f.privateMsg(1,"/catalog"));
+  assert.match(f.reply[0].reply_markup.inline_keyboard[0][0].text,/₹۱۲۰٫۰۵/);
+  assert.doesNotMatch(f.reply[0].reply_markup.inline_keyboard[0][0].text,/USDT|۰۰۵۰۰۰۰۱/);
+  await f.webhook(f.privateMsg(2,"/catalog"),{override:{...f.e,CATALOG_PAGLU_CRYPTO_UNIT:"USDT"}});
+  assert.match(f.reply[1].reply_markup.inline_keyboard[0][0].text,/₹۱۲۰٫۰۵ \| ۰٫۰۰۵۰۰۰۰۱ USDT/);
+  assert.doesNotMatch(f.reply[1].reply_markup.inline_keyboard[1][0].text,/₹|USDT/);
+});
