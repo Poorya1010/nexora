@@ -1,0 +1,12 @@
+name = "nexora-live"
+main = "src/live-pilot.js"
+compatibility_date = "2026-12-02"
+workers_dev = true
+keep_vars = true
+
+[vars]
+APP_MODE = "live-pilot"
+LIVE_PILOT_OPEN = "NO"
+
+# Bind LIVE_PILOT_DB to a dedicated D1 in Cloudflare before deploying.
+# Apply only live-migrations/0001_stars_pilot.sql to that separate database.
