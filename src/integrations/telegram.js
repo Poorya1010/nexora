@@ -65,12 +65,16 @@ export function assertTelegramPrivateRecipient(env, method, chatId){
   if(typeof owner!=="string"||!(/^[1-9]\d{0,15}$/).test(owner)||!pinnedMethods.has(method)||
     (!["answerCallbackQuery","getMe"].includes(method)&&String(chatId)!==owner))throw new Error("TELEGRAM_PREVIEW_RECIPIENT_BLOCKED");
 }
+// Only the isolated, synthetic, single-owner catalog rehearsal is captureable.
+// Its recipient/method restrictions still apply. All other transports keep
+// their current protection, including explicitly protected real or admin content.
+const protectCatalogPreview = env => !(env.APP_MODE==="sandbox"&&env.CATALOG_PREVIEW_SINGLE_OWNER==="YES");
 function protectPreview(env, body){
   if(env.TELEGRAM_PRIVATE_RECIPIENT===undefined)return body;
-  const key=body.reply_markup;
-  if(!Array.isArray(key?.keyboard))return {...body,protect_content:true};
+  const protect_content=protectCatalogPreview(env), key=body.reply_markup;
+  if(!Array.isArray(key?.keyboard))return {...body,protect_content};
   const keyboard=key.keyboard.map(row=>row.filter(b=>!["🔑 API من","📢 عضویت در کانال"].includes(b.text))).filter(row=>row.length);
-  return {...body,protect_content:true,reply_markup:{...key,keyboard:[...keyboard,[{text:"⚙️ مدیریت آزمایشی"},{text:"خروج از تست"}]]}};
+  return {...body,protect_content,reply_markup:{...key,keyboard:[...keyboard,[{text:"⚙️ مدیریت آزمایشی"},{text:"خروج از تست"}]]}};
 }
 async function callTelegram(env, method, body) {
   assertTelegramPrivateRecipient(env,method,body?.chat_id);
@@ -133,7 +137,7 @@ export async function sendWelcomePhoto(env, chatId, photo, text, markup, options
   form.set("photo", photo, "nexora-logo.png");
   form.set("caption", render.text);
   if (markup) form.set("reply_markup", JSON.stringify(protectPreview(env,{reply_markup:markup}).reply_markup));
-  if (env.TELEGRAM_PRIVATE_RECIPIENT!==undefined) form.set("protect_content","true");
+  if (env.TELEGRAM_PRIVATE_RECIPIENT!==undefined) form.set("protect_content",String(protectCatalogPreview(env)));
   else if (options.explicitlyShareable === true) form.set("protect_content", "false");
   if (render.entities.length) form.set("caption_entities", JSON.stringify(render.entities));
   const result = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendPhoto`, {
@@ -177,7 +181,7 @@ export async function sendReportDocument(env, chatId, csv) {
   form.set("chat_id", String(chatId));
   form.set("document", new Blob([csv], { type: "text/csv" }), "nexora-sandbox-summary.csv");
   form.set("caption", "نکسورا | گزارش آماری آزمایشی، بدون اطلاعات مشتری");
-  if(env.TELEGRAM_PRIVATE_RECIPIENT!==undefined)form.set("protect_content","true");
+  if(env.TELEGRAM_PRIVATE_RECIPIENT!==undefined)form.set("protect_content",String(protectCatalogPreview(env)));
   const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendDocument`, { method: "POST", body: form });
   const result = await response.json().catch(() => null);
   if (!response.ok || !result?.ok) throw new Error("TELEGRAM_REPORT_FAILED");
