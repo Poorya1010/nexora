@@ -1,7 +1,7 @@
 import { sendProtectedMessage,answerCallbackQuery } from "../integrations/telegram.js";
 import { countFa } from "./brand.js";
 import { stockInfo } from "./catalog-view.js";
-import { sandboxTransferEnabled } from "./transfer-checkout.js";
+import { sandboxTransferEnabled,transferMockDeliveryCode } from "./transfer-checkout.js";
 import { createSandboxWalletTopup,readSandboxWalletBalance,getSandboxWalletPayableInvoice,
   debitSandboxWalletForInvoice,settleSandboxWalletPurchase,readSandboxWalletTopupResult,parseSandboxWalletTopupAmount } from "./transfer-wallet.js";
 
@@ -81,7 +81,7 @@ export async function handleTransferWalletCallback(env,q,deps){
   const fresh=await deps.find(o.product_id).catch(()=>null);
   const result=await settleSandboxWalletPurchase(env,{orderId:oid,availableStock:stock(fresh)});
   if(result?.status==="fulfilled"){
-    await sendProtectedMessage(env,c.id,"✅ از موجودی نمونه پرداخت شد و تحویل آزمایشی تکمیل شد.\nکد ساختگی: NEXORA-MOCK-"+oid.slice(-12),inline([button("وضعیت سفارش","xtoh:item:"+oid)])).catch(()=>{});
+    await sendProtectedMessage(env,c.id,"✅ از موجودی نمونه پرداخت شد و تحویل آزمایشی تکمیل شد.\nکد ساختگی: "+transferMockDeliveryCode(oid),inline([button("وضعیت سفارش","xtoh:item:"+oid)])).catch(()=>{});
     await deps.onFulfilled?.(oid);
   }else if(result?.status==="refunded"){
     await sendProtectedMessage(env,c.id,"موجودی محصول تأیید نشد و اعتبار نمونه به کیف پول برگشت.",inline(NAV));

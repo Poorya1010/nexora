@@ -10,6 +10,7 @@ const oid=/^transfer_[a-f0-9-]{36}$/;
 const button=(text,callback_data)=>({text,callback_data});
 const inline=(...rows)=>({inline_keyboard:rows});
 const owned=(chat,from)=>chat?.type==="private"&&Number.isSafeInteger(from?.id)&&from.id>0&&String(chat.id)===String(from.id);
+export const transferMockDeliveryCode=id=>"NEXORA-MOCK-"+id.slice(-12);
 export const sandboxTransferEnabled=env=>env.APP_MODE==="sandbox"&&env.SANDBOX_FULL_PACKAGE==="YES"&&env.SANDBOX_TRANSFER_CHECKOUT==="YES";
 const cap=product=>stockInfo(product).key==="available"?Math.min(10,product.available_stock):0;
 const clock=()=>new Date().toISOString();
@@ -111,7 +112,7 @@ export async function fulfillMockTransfer(env,id,deps){
   // No supplier/API write, no wallet balance changes and no real fulfillment.
   try{
     await sendProtectedMessage(env,Number(x.telegram_id),enough
-      ?"✅ رسید نمونه تأیید شد و تحویل آزمایشی انجام شد.\nکد ساختگی: NEXORA-MOCK-"+id.slice(-12)
+      ?"✅ رسید نمونه تأیید شد و تحویل آزمایشی انجام شد.\nکد ساختگی: "+transferMockDeliveryCode(id)
       :"⚠️ رسید نمونه تأیید شد، ولی موجودی آزمایشی قابل تأیید نیست. برای پیگیری به پشتیبانی پیام بده.",
       {reply_markup:inline([button("پیگیری رسید","trx:status:"+id)])});
     await env.DB.prepare("UPDATE sandbox_transfer_orders SET delivery_notified_at=?1 WHERE id=?2").bind(clock(),id).run();

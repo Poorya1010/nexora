@@ -12,7 +12,7 @@ function normalized(raw,key){
   if(typeof raw!=="string"||raw.includes(key)||/LootPaglu_[a-z0-9]{16,}/i.test(raw))return "";
   return Array.from(raw.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g," ").replace(/(?:https?:\/\/|www\.|tg:\/\/|mailto:)\S+|\S+@\S+\.\S+/gi," ").replace(/\[[a-z_-]+\]|[<>]/gi," ").replace(/\s+/g," ").trim()).slice(0,95).join("");
 }
-function products(b,key){
+async function products(b,key){
   if(!Array.isArray(b?.services)||b.services.length>2000||![undefined,true,"ok","success"].includes(b.status))return null;
   const seen=new Map(), conflict=new Set();
   for(const p of b.services){
@@ -24,7 +24,17 @@ function products(b,key){
     if(!seen.has(id))seen.set(id,row);
     else if(!row||!seen.get(id)||seen.get(id).name!==name||seen.get(id).stock!==stock)conflict.add(id);
   }
-  return Object.freeze([...seen].flatMap(([id,row])=>row&&!conflict.has(id)?[row]:[]));
+  const rows=[...seen].filter(([id,row])=>row&&!conflict.has(id));
+  if(!rows.length)return Object.freeze([]);
+  // Derive an opaque handle once per snapshot; never expose raw supplier IDs.
+  const encoder=new TextEncoder();
+  const signingKey=await crypto.subtle.importKey("raw",encoder.encode(key),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+  const cards=await Promise.all(rows.map(async ([id,row])=>{
+    const mac=await crypto.subtle.sign("HMAC",signingKey,encoder.encode("nexora.catalog.item.v1:"+id));
+    const handle=Array.from(new Uint8Array(mac,0,12),x=>x.toString(16).padStart(2,"0")).join("");
+    return Object.freeze({...row,handle});
+  }));
+  return Object.freeze(cards);
 }
 async function boundedJSON(res){
   if(!res.body||Number(res.headers.get("content-length"))>BYTES)return null;
@@ -52,7 +62,7 @@ export async function fetchLivePagluCatalog(e={}, {fetchImpl,reserveSlot,now=Dat
     const status=res.status;
     if(res.redirected||(status>=300&&status<400)||(res.url&&res.url!==ENDPOINT))return nope("CATALOG_REDIRECT");
     if(status!==200)return nope(({401:"CATALOG_AUTH_REJECTED",403:"CATALOG_ACCESS_DENIED",429:"CATALOG_RATE_LIMIT"})[status]??(status>=500?"CATALOG_PROVIDER_ERROR":"CATALOG_UNAVAILABLE"));
-    const rows=products(await boundedJSON(res),key),observedAt=now();
+    const rows=await products(await boundedJSON(res),key),observedAt=now();
     if(!rows||!recent(t,observedAt,DEADLINE))return nope("CATALOG_INVALID");
     const snapshot=Object.freeze({kind:"live_public_catalog",observedAt,products:rows,payable:false});
     proofs.add(snapshot);

@@ -1,3 +1,5 @@
+import { DatabaseSync } from "node:sqlite";
+import { readdirSync,readFileSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import worker from "../src/index.js";
@@ -88,4 +90,20 @@ test("sandbox with a token but no webhook secret is not ready", async () => {
   const body = await res.json();
   assert.equal(body.ready, false);
   assert.ok(body.missing.includes("webhook_secret_configured"));
+});
+
+test("transfer health stays unready until both tracking schema objects are installed",async t=>{
+  const sql=new DatabaseSync(":memory:"); t.after(()=>sql.close());
+  const dir=new URL("../migrations/",import.meta.url);
+  const apply=f=>sql.exec(readFileSync(new URL(f,dir),"utf8"));
+  for(const file of readdirSync(dir).filter(f=>/^00(?:0\d|10)_.*\.sql$/.test(f)).sort())apply(file);
+  const DB={prepare(q){return {first:async()=>sql.prepare(q).get()};}};
+  const env={APP_MODE:"sandbox",SANDBOX_FULL_PACKAGE:"YES",SANDBOX_TRANSFER_CHECKOUT:"YES",
+    DB,TELEGRAM_BOT_TOKEN:"fixture",TELEGRAM_WEBHOOK_SECRET:"fixture-secret"};
+  const read=async()=>await (await worker.fetch(new Request("https://fixture.invalid/health"),env)).json();
+  assert.equal((await read()).checks.sandbox_transfer_schema_ready,false);
+  apply("0011_sandbox_transfer_tracking.sql");
+  assert.equal((await read()).checks.sandbox_transfer_schema_ready,true);
+  sql.exec("DROP TRIGGER sandbox_transfer_tracking_after_insert"); // local fixture only
+  assert.equal((await read()).checks.sandbox_transfer_schema_ready,false);
 });
