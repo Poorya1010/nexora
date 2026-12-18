@@ -4,13 +4,8 @@ CREATE TABLE sandbox_transfer_tracking (
   order_id TEXT NOT NULL UNIQUE REFERENCES sandbox_transfer_orders(id) ON DELETE CASCADE
 );
 
--- If a sandbox already has orders, retain them in a deterministic order.
--- Wallet top-ups are not purchases and never consume order numbers.
-INSERT INTO sandbox_transfer_tracking(order_id)
-SELECT id FROM sandbox_transfer_orders
-WHERE product_id <> 'NXW_TOPUP'
-ORDER BY created_at, id;
-
+-- Existing invoices keep the previous identifier. The trigger assigns
+-- numbers only to new purchases; wallet top-ups do not consume them.
 CREATE TRIGGER sandbox_transfer_tracking_after_insert
 AFTER INSERT ON sandbox_transfer_orders
 WHEN NEW.product_id <> 'NXW_TOPUP'

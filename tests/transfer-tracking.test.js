@@ -36,14 +36,15 @@ test("first purchase is 1, wallet topups and duplicate requests do not consume o
   assert.deepEqual(numbers(),[[1,"a"],[3,"c"]]);
 });
 
-test("migration assigns old purchases chronological numbers without changing internal identifiers",t=>{
+test("existing purchases keep their identifiers; the first new purchase gets 1",t=>{
   const {sql,apply,insert,numbers}=fixture(t,false);
   insert("late","11","sample","late","2026-01-02");
   insert("early");
   insert("topup","11","NXW_TOPUP");
   apply(latest);
+  assert.deepEqual(numbers(),[]);
   insert("new-purchase");
-  assert.deepEqual(numbers(),[[1,"early"],[2,"late"],[3,"new-purchase"]]);
+  assert.deepEqual(numbers(),[[1,"new-purchase"]]);
   assert.equal(sql.prepare("SELECT COUNT(*) n FROM sandbox_transfer_orders").get().n,4);
 });
 
