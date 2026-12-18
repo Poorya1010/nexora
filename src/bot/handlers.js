@@ -323,6 +323,18 @@ async function isChannelMember(env, userId) {
 }
 
 async function showWelcome(env, chatId) {
+  if(env.APP_MODE==="sandbox"&&env.CATALOG_PREVIEW_SINGLE_OWNER==="YES"&&String(chatId)===String(env.ADMIN_TELEGRAM_ID)){
+    return sendMessage(env,chatId,[
+      "🧪 محیط آزمایشی نکسورا | میز کار مدیر",
+      "برای یک سفارش نمونه: «خرید محصول» ← محصول نمونه ← «فاکتور تومانی آزمایشی» ← «واریز کردم (آزمایشی)».",
+      "به فرم با TEST جواب بده. بعد از «🧾 رسیدهای آزمایشی» رسید را بررسی کن و نتیجه را در «سفارش‌های من» ببین.",
+      "فقط دادهٔ ساختگی بفرست. این میز کار هیچ پرداخت یا سفارش واقعی پگلو انجام نمی‌دهد."
+    ].join("\n\n"),{reply_markup:{
+      keyboard:[[{text:"🛒 خرید محصول"},{text:"📦 سفارش‌های من"}],
+        [{text:"🧾 رسیدهای آزمایشی"},{text:"⚙️ مدیریت آزمایشی"}],[{text:"↩️ خروج از تست"}]],
+      resize_keyboard:true,is_persistent:true
+    }});
+  }
   const text = welcomeText(resolveAppMode(env));
   if (env.ASSETS) {
     try {
