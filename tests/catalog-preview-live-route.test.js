@@ -64,6 +64,8 @@ test("main bot serves the public catalog and private fixture menu with the real 
   assert.match(JSON.stringify(calls.at(-1)),/xpay:1:DEMO_MUSIC_1M/);
   assert.equal((await req(callback(7,"xpay:1:DEMO_MUSIC_1M"))).status,200);
   assert.match(calls.at(-1).text,/هیچ پولی واریز نکن/);
+  assert.match(calls.at(-1).text,/کد پیگیری: 1(?:\n|$)/);
+  assert.doesNotMatch(calls.at(-1).text,/transfer_/);
   const order=sql.prepare("SELECT id,total_toman FROM sandbox_transfer_orders").get();
   assert.ok(order?.id);
   assert.equal((await req(callback(8,"trx:upload:"+order.id))).status,200);
@@ -113,5 +115,12 @@ test("main bot serves the public catalog and private fixture menu with the real 
   assert.match(feedback.text,/عکس یا اطلاعات واقعی نفرست/);
   assert.doesNotMatch(JSON.stringify(feedback),/fixture-photo/);
   assert.equal(sql.prepare("SELECT COUNT(*) n FROM sandbox_transfer_reviews").get().n,reviewCount);
+  assert.equal((await req(msg(21,2,"پیگیری ۱"))).status,200);
+  assert.match(calls.at(-1).text,/کد پیگیری: 1/);
+  assert.match(calls.at(-1).text,/تحویل آزمایشی انجام شد/);
+  assert.doesNotMatch(calls.at(-1).text,/transfer_/);
+  assert.equal((await req(callback(22,"trx:status:"+order.id))).status,200);
+  assert.match(calls.at(-1).text,/کد پیگیری: 1/);
+  assert.doesNotMatch(calls.at(-1).text,/transfer_/);
   assert.equal(supplierReads,1);
 });

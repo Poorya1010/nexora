@@ -1,3 +1,4 @@
+import { readTransferTrackingNumber,transferTrackingLabel } from "../core/transfer-tracking.js";
 import { sendMessage, sendProtectedMessage } from "../integrations/telegram.js";
 import { quoteSandboxTransferPrice } from "../core/transfer-pricing.js";
 import { resolveSandboxTransferRate, NOBITEX_MAX_AGE_MS, SYNTHETIC_MAX_AGE_MS } from "../core/transfer-rate.js";
@@ -25,10 +26,11 @@ export function transferCatalogPrice(product,ctx){
   }catch{return null;}
 }
 async function showInvoice(env,c,order){
+  const number=await readTransferTrackingNumber(env.DB,order.id,c.id);
   return sendProtectedMessage(env,c.id,[
     "🧪 فاکتور تومانی آزمایشی نکسورا","📦 "+order.product_name,
     "تعداد: "+countFa(order.quantity),"مبلغ دقیق فاکتور: "+countFa(order.total_toman)+" تومان آزمایشی",
-    "⏳ اعتبار فاکتور: ۱۵ دقیقه از صدور","کد پیگیری: "+order.id,"",
+    "⏳ اعتبار فاکتور: ۱۵ دقیقه از صدور",transferTrackingLabel(number,order.id),"",
     "هیچ پولی واریز نکن. شماره کارت واقعی در این نسخه نمایش داده نمی‌شود.",
     "در جریان واقعی باید از رسید تصویر بگیری؛ برای این تست فقط گزینهٔ رسید ساختگی را استفاده کن."
   ].join("\n"),{reply_markup:inline([button("💰 پرداخت از کیف پول نمونه","twv:pay:"+order.id)],[button("✅ واریز کردم (آزمایشی)","trx:upload:"+order.id)],[button("📌 پیگیری رسید","trx:status:"+order.id)])});

@@ -1,3 +1,4 @@
+import { transferTrackingLabel } from "../core/transfer-tracking.js";
 import {countFa} from "./brand.js";
 import {plainText} from "./catalog-view.js";
 import {sendMessage,assertTelegramPrivateRecipient} from "../integrations/telegram.js";
@@ -11,6 +12,7 @@ const labels={awaiting:"در انتظار رسید نمونه",received:"در ص
 const exceptionLabels={late_receipt:"رسید بعد از مهلت ارسال شد",amount_mismatch:"مبلغ ثبت‌شده با فاکتور برابر نیست",duplicate_ref:"شناسهٔ ساختگی برای سفارش دیگری ثبت شده"};
 const now=()=>new Date().toISOString();
 const on=env=>env.APP_MODE==="sandbox"&&env.SANDBOX_TRANSFER_CHECKOUT==="YES";
+const displayTracking=review=>transferTrackingLabel(review.tracking_number,review.order_id);
 const own=(chat,user)=>chat?.type==="private"&&Number.isSafeInteger(user?.id)&&user.id>0&&chat.id===user.id;
 const admin=(env,user)=>String(user.id)===String(env.ADMIN_TELEGRAM_ID||"");
 const privateId=raw=>/^[1-9]\d{0,15}$/.test(String(raw??""))&&Number.isSafeInteger(Number(raw))?Number(raw):null;
@@ -25,7 +27,7 @@ function say(env,who,text,rows=[],more={}) {
     ...(rows.length?{reply_markup:{inline_keyboard:rows}}:{}),...more});
 }
 function getReview(env,id) {
-  return env.DB.prepare("SELECT r.*,o.expires_at,o.total_toman,o.product_name,o.quantity,o.status fulfillment FROM sandbox_transfer_reviews r JOIN sandbox_transfer_orders o ON o.id=r.order_id AND o.telegram_id=r.user_id WHERE r.order_id=?1").bind(id).first();
+  return env.DB.prepare("SELECT r.*,o.expires_at,o.total_toman,o.product_name,o.quantity,o.status fulfillment,t.number tracking_number FROM sandbox_transfer_reviews r JOIN sandbox_transfer_orders o ON o.id=r.order_id AND o.telegram_id=r.user_id LEFT JOIN sandbox_transfer_tracking t ON t.order_id=o.id WHERE r.order_id=?1").bind(id).first();
 }
 function expired(review) {return typeof review.expires_at!=="string"||review.expires_at<=now();}
 const visibleFile=review=>["photo","document"].includes(review.file_kind)&&FILE.test(review.file_id??"")&&
@@ -49,12 +51,12 @@ async function status(env,who,review) {
   if (review.user_reply) details.push("پیام شما برای مدیر ثبت شده.");
   if (review.exception_kind) details.push("بررسی دستی: "+exceptionLabels[review.exception_kind]+". تحویل خودکار انجام نمی‌شود.");
   else if (["awaiting","rejected"].includes(review.status)&&expired(review)) details.push("مهلت فاکتور تمام شده؛ ارسال نمونه فقط برای پیگیری دستی است.");
-  return say(env,who,["🧪 وضعیت رسید شبیه‌سازی‌شده",review.order_id,"",...details,"","هیچ پرداخت واقعی انجام نمی‌شود."].join("\n"),rows);
+  return say(env,who,["🧪 وضعیت رسید شبیه‌سازی‌شده",displayTracking(review),"",...details,"","هیچ پرداخت واقعی انجام نمی‌شود."].join("\n"),rows);
 }
 async function queue(env,who,page) {
   const size=8;
-  const {results=[]}=await env.DB.prepare("SELECT r.order_id,r.exception_kind FROM sandbox_transfer_reviews r JOIN sandbox_transfer_orders o ON o.id=r.order_id AND o.telegram_id=r.user_id WHERE r.status='received' ORDER BY r.exception_kind IS NULL,r.submitted_at DESC,r.order_id DESC LIMIT ?1 OFFSET ?2").bind(size+1,page*size).all();
-  const rows=results.slice(0,size).filter(x=>ORDER.test(x.order_id)).map(x=>[button((x.exception_kind?"⚠️ بررسی دستی ":"🧪 رسید ")+x.order_id.slice(-8),"trx:review:"+x.order_id)]);
+  const {results=[]}=await env.DB.prepare("SELECT r.order_id,r.exception_kind,t.number tracking_number FROM sandbox_transfer_reviews r JOIN sandbox_transfer_orders o ON o.id=r.order_id AND o.telegram_id=r.user_id LEFT JOIN sandbox_transfer_tracking t ON t.order_id=o.id WHERE r.status='received' ORDER BY r.exception_kind IS NULL,r.submitted_at DESC,r.order_id DESC LIMIT ?1 OFFSET ?2").bind(size+1,page*size).all();
+  const rows=results.slice(0,size).filter(x=>ORDER.test(x.order_id)).map(x=>[button((x.exception_kind?"⚠️ بررسی دستی ":"🧪 رسید ")+(x.tracking_number??x.order_id.slice(-8)),"trx:review:"+x.order_id)]);
   const nav=[];
   if (page>0) nav.push(button("‹ قبلی","trx:queue:"+(page-1)));
   if (results.length>size&&page<99) nav.push(button("بعدی ›","trx:queue:"+(page+1)));
@@ -71,7 +73,7 @@ async function adminReview(env,who,review) {
     button("❌ رد آزمایشی","trx:reject:"+id)
   ]);
   rows.push(queueButton);
-  return say(env,who,["🧪 بررسی رسید شبیه‌سازی‌شده",id,labels[review.status]||"وضعیت نامشخص",
+  return say(env,who,["🧪 بررسی رسید شبیه‌سازی‌شده",displayTracking(review),labels[review.status]||"وضعیت نامشخص",
     ...(Number.isSafeInteger(review.total_toman)?["مبلغ ثابت فاکتور: "+countFa(review.total_toman)+" تومان آزمایشی"]:[]),
     ...(review.product_name?["محصول: "+plainText(review.product_name,80)+" × "+countFa(review.quantity)]:[]),
     ...(review.file_kind==="fixture"?["ورودی: رسید نمونهٔ داخلی"]:[]),
@@ -113,15 +115,15 @@ async function initial(env,who,data) {
   await env.DB.prepare("INSERT INTO app_settings(setting_key,setting_value,updated_by,updated_at) VALUES(?1,?2,?3,?4) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_at=excluded.updated_at WHERE CAST(COALESCE(json_extract(app_settings.setting_value,'$.message'),0) AS INTEGER)<=?5")
     .bind(key(who),JSON.stringify(data),String(who),now(),data.message).run();
 }
-async function prompt(env,who,data,instruction) {
-  const reply=await say(env,who,[FORM,data.id,instruction,"فقط به همین پیام Reply کن؛ لغو: /cancelreceipt"].join("\n"),[],{reply_markup:{force_reply:true}});
+async function prompt(env,who,data,instruction,review) {
+  const reply=await say(env,who,[FORM,displayTracking(review),instruction,"فقط به همین پیام Reply کن؛ لغو: /cancelreceipt"].join("\n"),[],{reply_markup:{force_reply:true}});
   if (!Number.isSafeInteger(reply?.message_id)||reply.message_id<=0) return say(env,who,"ثبت فرم ممکن نشد؛ دوباره تلاش کن.");
   await initial(env,who,{...data,message:reply.message_id,until:Date.now()+TTL});
 }
 async function decision(env,who,review,verdict,reason=null,previous=null,reconciliation=null) {
   const token=crypto.randomUUID().slice(0,12);
   const mismatch=reconciliation&&reconciliation.amount!==review.total_toman;
-  const preview=await say(env,who,["🧪 پیش‌نمایش نتیجهٔ بررسی",review.order_id,mismatch?"⚠️ مغایرت مبلغ؛ فقط بررسی دستی":labels[verdict],
+  const preview=await say(env,who,["🧪 پیش‌نمایش نتیجهٔ بررسی",displayTracking(review),mismatch?"⚠️ مغایرت مبلغ؛ فقط بررسی دستی":labels[verdict],
     ...(reconciliation?["مبلغ ثبت‌شده: "+countFa(reconciliation.amount)+" تومان آزمایشی","شناسهٔ ساختگی: "+reconciliation.ref,
       "تطبیق باید هم‌مبلغ و شناسه برای اولین بار باشد؛ در غیر این صورت تحویل متوقف می‌شود."]:[]),
     reason?"دلیل: "+reason:"بدون دلیل اضافه.","تأیید، وضعیت رسید آزمایشی را ثبت می‌کند. در صورت رد، به صاحب سفارش پیام کوتاه و خصوصی می‌رسد."].join("\n"),[
@@ -207,22 +209,22 @@ export async function transferCallback(env,query,actions={}) {
   else if (op==="upload") {
     if (!["awaiting","rejected"].includes(review.status)||review.fulfillment!=="awaiting_receipt") await status(env,who,review);
     else await prompt(env,who,{kind:"upload",id:value,signature:review.submitted_at,status:review.status},
-      "برای تست، «TEST» یا تصویر/PDF ساختگی بفرست. نمونهٔ دیرهنگام فقط برای بررسی دستی است. رسید بانکی، اطلاعات کارت و مبلغ واقعی نفرست.");
+      "برای تست، «TEST» یا تصویر/PDF ساختگی بفرست. نمونهٔ دیرهنگام فقط برای بررسی دستی است. رسید بانکی، اطلاعات کارت و مبلغ واقعی نفرست.",review);
   } else if (op==="reply") {
     if ((!["approved","rejected"].includes(review.status)&&!review.exception_kind)||review.user_reply!=null) await status(env,who,review);
     else await prompt(env,who,{kind:"reply",id:value,signature:review.reviewed_at},
-      "یک پیام نمونه دربارهٔ نتیجه بنویس. پیام فقط برای بررسی خصوصی مدیر ثبت می‌شود.");
+      "یک پیام نمونه دربارهٔ نتیجه بنویس. پیام فقط برای بررسی خصوصی مدیر ثبت می‌شود.",review);
   } else if (op==="review") await adminReview(env,who,review);
   else if (op==="file") await showFile(env,who,review);
   else if (review.status!=="received") await adminReview(env,who,review);
   else if (op==="approve"){
     if (review.exception_kind||review.fulfillment!=="awaiting_receipt"||!proofReady(review)) await adminReview(env,who,review);
     else await prompt(env,who,{kind:"match",id:value,signature:review.submitted_at,file:review.file_id},
-      "تصویر به‌تنهایی کافی نیست. شناسهٔ ساختگی و مبلغ مشاهده‌شده را با این قالب بنویس:\nDEMO-BANK-001 | 123000\nمبلغ فاکتور: "+countFa(review.total_toman)+" تومان آزمایشی. شناسه یا مبلغ واقعی وارد نکن.");
+      "تصویر به‌تنهایی کافی نیست. شناسهٔ ساختگی و مبلغ مشاهده‌شده را با این قالب بنویس:\nDEMO-BANK-001 | 123000\nمبلغ فاکتور: "+countFa(review.total_toman)+" تومان آزمایشی. شناسه یا مبلغ واقعی وارد نکن.",review);
   }
   else {
     if (op==="rr") await prompt(env,who,{kind:"reason",id:value,signature:review.submitted_at,file:review.file_id},
-      "دلیل کوتاه را بنویس؛ این متن در وضعیت رسید برای صاحب سفارش دیده می‌شود. هیچ دادهٔ بانکی واقعی وارد نکن.");
+      "دلیل کوتاه را بنویس؛ این متن در وضعیت رسید برای صاحب سفارش دیده می‌شود. هیچ دادهٔ بانکی واقعی وارد نکن.",review);
     else await decision(env,who,review,"rejected");
   }
   return true;

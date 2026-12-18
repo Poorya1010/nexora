@@ -1,3 +1,4 @@
+import { parseTransferTrackingCommand } from "./transfer-tracking.js";
 import { sendMessage } from "../integrations/telegram.js";
 import { syncSandboxCatalogSnapshot } from "./package-pricing.js";
 
@@ -164,7 +165,7 @@ export function createCatalogSandboxBridge({sandboxFetch,now=Date.now,notify=sen
     // accidentally becoming a public catalog command.
     const rejected=!q&&(mediaOrContact(m)||blockedText.test(plain)||utf8(plain)>4096);
     const supported=q?utf8(data)<=64&&previewCallback.test(data)&&!blockedCallback.test(data):
-      previewLabels.has(plain)||previewCommand.test(plain)||optedInReply||rejected;
+      previewLabels.has(plain)||previewCommand.test(plain)||parseTransferTrackingCommand(plain)!==null||optedInReply||rejected;
     if(!wantsExit&&!wantsEnter&&!supported)return null;
 
     try {

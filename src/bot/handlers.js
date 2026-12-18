@@ -3,7 +3,7 @@ import { recordTransferReferral,showTransferReferrals,completeTransferReferral }
 import { fetchPagluCatalogStage,pagluCatalogReadiness,readFreshPagluCatalog } from "../core/paglu-catalog-stage.js";
 import { handlePagluCatalogPreviewCallback,pagluCatalogPreviewButton } from "./paglu-catalog-preview.js";
 import { inspectSandboxTransferRate } from "../core/transfer-rate.js";
-import { handleBuyerTransferOrderCallback,showBuyerTransferOrders } from "./transfer-order-history.js";
+import { handleBuyerTransferOrderCallback,handleBuyerTransferTracking,showBuyerTransferOrders } from "./transfer-order-history.js";
 import { sandboxTransferEnabled,transferCatalogPrice,transferInvoiceCallback,transferInvoiceMessage,fulfillMockTransfer } from "./transfer-checkout.js";
 import { hasTransferContactRegistration,sendTransferContactRegistrationPrompt,handleTransferContactCallback,handleTransferContactMessage } from "./transfer-contact.js";
 import { transferCallback,transferMessage } from "./transfer-review.js";
@@ -338,7 +338,7 @@ const ownerPreviewGuide = [
   "۱. «خرید محصول» را بزن، محصول نمونه و تعداد را انتخاب کن و فاکتور تومانی آزمایشی را باز کن.",
   "۲. «واریز کردم (آزمایشی)» را بزن و در پاسخ مستقیم به فرم فقط TEST بنویس. عکس رسید یا اطلاعات واقعی نفرست.",
   "۳. در «رسیدهای آزمایشی» سفارش را باز کن و «تطبیق مبلغ و شناسهٔ آزمایشی» را بزن. در پاسخ به همان فرم، یک شناسهٔ ساختگی تازه، علامت | و مبلغِ دقیقِ خود فاکتور را بنویس و تأیید را بزن.",
-  "۴. نتیجهٔ تأیید و تحویل نمونه را در «سفارش‌های من» ببین.",
+  "۴. نتیجه را در «سفارش‌های من» ببین یا شمارهٔ فاکتور را مثل «پیگیری ۱» بفرست.",
   "هیچ وجهی واریز نکن. این تمرین از کیف پول واقعی یا پگلو خرید نمی‌کند."
 ].join("\n\n");
 
@@ -1185,6 +1185,7 @@ async function handleMessage(env, message) {
   await ensureUser(env.DB, user);
 
   if (await handleTransferContactMessage(env,message)) return;
+  if (await handleBuyerTransferTracking(env,message)) return;
   if (await transferMessage(env,message,transferEffects(env))) return;
   if (await transferInvoiceMessage(env,message,transferDeps(env))) return;
   if (await handleTransferWalletMessage(env,message,transferDeps(env))) return;
