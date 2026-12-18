@@ -97,4 +97,21 @@ test("main bot serves the public catalog and private fixture menu with the real 
   assert.equal((await req(msg(18,2,"🧾 رسیدهای آزمایشی"))).status,200);
   assert.match(JSON.stringify(calls.at(-1)),/رسید|پرونده/);
   assert.equal(supplierReads,1);
+
+  assert.equal((await req(msg(19,2,"📘 راهنمای استفاده"))).status,200);
+  assert.match(calls.at(-1).text,/TEST/);
+  assert.match(calls.at(-1).text,/تطبیق مبلغ و شناسهٔ آزمایشی/);
+  assert.match(JSON.stringify(calls.at(-1).reply_markup),/رسیدهای آزمایشی/);
+  assert.equal(calls.at(-1).protect_content,false);
+  const reviewCount=sql.prepare("SELECT COUNT(*) n FROM sandbox_transfer_reviews").get().n;
+  const photo=msg(20,2,"");
+  photo.message.photo=[{file_id:"fixture-photo-never-forward"}];
+  assert.equal((await req(photo)).status,200);
+  const feedback=calls.at(-1);
+  assert.equal(feedback.chat_id,2);
+  assert.equal(feedback.protect_content,false);
+  assert.match(feedback.text,/عکس یا اطلاعات واقعی نفرست/);
+  assert.doesNotMatch(JSON.stringify(feedback),/fixture-photo/);
+  assert.equal(sql.prepare("SELECT COUNT(*) n FROM sandbox_transfer_reviews").get().n,reviewCount);
+  assert.equal(supplierReads,1);
 });

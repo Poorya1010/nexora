@@ -26,9 +26,10 @@ function fixture(t) {
     } };
   } };
   let now = Date.parse("2026-12-03T11:00:00Z");
-  const calls = [];
+  const calls = [], blocked = [];
   const bridge = createCatalogSandboxBridge({
     now: ()=>now,
+    notify: async (env,id,body)=>blocked.push({ recipient:env.TELEGRAM_PRIVATE_RECIPIENT,id,body }),
     sandboxFetch: async (req,env)=>{
       calls.push({ env, body: await req.json(), header:req.headers.get("X-Telegram-Bot-Api-Secret-Token") });
       return new Response("mock delegated");
@@ -58,7 +59,7 @@ function fixture(t) {
   const marker = value=>sql.prepare("INSERT OR REPLACE INTO app_settings(setting_key,setting_value) VALUES(?,?)").run(
     CATALOG_PREVIEW_DB_MARKER_KEY,value??CATALOG_PREVIEW_DB_MARKER
   );
-  return {owner,env,sql,queries,calls,bridge,send,msg,cb,chat,person,marker,bot,TOKEN,HOOK,advance:n=>{now+=n;}};
+  return {owner,env,sql,queries,calls,blocked,bridge,send,msg,cb,chat,person,marker,bot,TOKEN,HOOK,advance:n=>{now+=n;}};
 }
 
 test("no state or delegation for nonowner, wrong chat/auth, legacy binding, disabled flag, or false public entry", async t=>{
@@ -82,7 +83,7 @@ test("no state or delegation for nonowner, wrong chat/auth, legacy binding, disa
 });
 
 test("explicit owner session maps minimal sandbox env and fake details, safely delegates synthetic callbacks and reply, and expires",async t=>{
-  const { env,sql,queries,calls,send,marker,msg,cb,chat,bot,HOOK,advance }=fixture(t);
+  const { env,sql,queries,calls,blocked,send,marker,msg,cb,chat,bot,HOOK,advance }=fixture(t);
   marker();
   const off=await send(msg(2,"⚙️ مدیریت آزمایشی"));
   assert.equal(off,null);
@@ -122,6 +123,9 @@ test("explicit owner session maps minimal sandbox env and fake details, safely d
   assert.equal(await send(cb(34,"w7:resend:sandbox_fixture")),null);
   assert.equal(await send(cb(35,"xpay:open:DEMO_MUSIC_1M",{message:{message_id:8,chat:chat(),from:{id:123456,is_bot:true}}})),null);
   assert.equal(calls.length,c);
+  assert.equal(blocked.length,6);
+  assert.ok(blocked.every(({recipient,id,body})=>recipient==="123"&&id===123&&body.includes("TEST")));
+  assert.doesNotMatch(JSON.stringify(blocked),/PRIVATE_DOC|email\.invalid|09123456789|TESTTOKEN/);
   advance(CATALOG_PREVIEW_TTL+1);
   assert.equal(await send(msg(36,"⚙️ مدیریت آزمایشی")),null);
   assert.equal(await send(cb(37,"xpay:open:DEMO_MUSIC_1M")),null);
