@@ -1,3 +1,4 @@
+import { sendMessage } from "../integrations/telegram.js";
 import { syncSandboxCatalogSnapshot } from "./package-pricing.js";
 
 export const CATALOG_PREVIEW_DB_MARKER_KEY = "catalog.preview.db.identity.v1";
@@ -125,8 +126,8 @@ async function prime(env, at) {
   ).bind(env.ADMIN_TELEGRAM_ID,at+CATALOG_PREVIEW_TTL,at).run();
 }
 
-export function createCatalogSandboxBridge({sandboxFetch,now=Date.now}={}) {
-  if (typeof sandboxFetch !== "function" || typeof now !== "function")
+export function createCatalogSandboxBridge({sandboxFetch,now=Date.now,notify=sendMessage}={}) {
+  if (typeof sandboxFetch !== "function" || typeof now !== "function" || typeof notify !== "function")
     throw new TypeError("CATALOG_PREVIEW_HANDLERS_REQUIRED");
 
   async function dispatch(req,env,update,who,{verified,enter=false,exit=false,onExit}={}) {
@@ -190,7 +191,12 @@ export function createCatalogSandboxBridge({sandboxFetch,now=Date.now}={}) {
         if(Number(activated.meta?.changes || 0)!==1)return text("duplicate");
       }else if(!await activeSession(env,owner,at,update.update_id))return null;
 
-      if(rejected)return text("preview only accepts synthetic text",200);
+      if(rejected){
+        // Never pass through the attachment, caption, contact or rejected input.
+        await notify(mapped,Number(owner),
+          "این ورودی در تمرین پذیرفته نمی‌شود. عکس یا اطلاعات واقعی نفرست. برای رسید نمونه، روی همان فرم رسید «پاسخ» بزن و فقط TEST بنویس.");
+        return text("preview only accepts synthetic text");
+      }
       if(optedInReply)reply={
         message_id:to.message_id,date:Number.isSafeInteger(to.date)?to.date:0,
         chat:{id:Number(owner),type:"private"},

@@ -322,18 +322,34 @@ async function isChannelMember(env, userId) {
     (member.status === "restricted" && member.is_member === true);
 }
 
+const ownerPreviewMenu = {
+  keyboard:[[{text:"🛒 خرید محصول"},{text:"📦 سفارش‌های من"}],
+    [{text:"🧾 رسیدهای آزمایشی"},{text:"⚙️ مدیریت آزمایشی"}],
+    [{text:"📘 راهنمای استفاده"},{text:"↩️ خروج از تست"}]],
+  resize_keyboard:true,is_persistent:true
+};
+
+const isOwnerPreview = (env,chatId) => env.APP_MODE==="sandbox" &&
+  env.CATALOG_PREVIEW_SINGLE_OWNER==="YES" && String(chatId)===env.ADMIN_TELEGRAM_ID &&
+  String(chatId)===env.TELEGRAM_PRIVATE_RECIPIENT;
+
+const ownerPreviewGuide = [
+  "📘 راهنمای ثبت و تحویل سفارش نمونه",
+  "۱. «خرید محصول» را بزن، محصول نمونه و تعداد را انتخاب کن و فاکتور تومانی آزمایشی را باز کن.",
+  "۲. «واریز کردم (آزمایشی)» را بزن و در پاسخ مستقیم به فرم فقط TEST بنویس. عکس رسید یا اطلاعات واقعی نفرست.",
+  "۳. در «رسیدهای آزمایشی» سفارش را باز کن و «تطبیق مبلغ و شناسهٔ آزمایشی» را بزن. در پاسخ به همان فرم، یک شناسهٔ ساختگی تازه، علامت | و مبلغِ دقیقِ خود فاکتور را بنویس و تأیید را بزن.",
+  "۴. نتیجهٔ تأیید و تحویل نمونه را در «سفارش‌های من» ببین.",
+  "هیچ وجهی واریز نکن. این تمرین از کیف پول واقعی یا پگلو خرید نمی‌کند."
+].join("\n\n");
+
 async function showWelcome(env, chatId) {
-  if(env.APP_MODE==="sandbox"&&env.CATALOG_PREVIEW_SINGLE_OWNER==="YES"&&String(chatId)===String(env.ADMIN_TELEGRAM_ID)){
+  if(isOwnerPreview(env,chatId)){
     return sendMessage(env,chatId,[
       "🧪 محیط آزمایشی نکسورا | میز کار مدیر",
       "برای یک سفارش نمونه: «خرید محصول» ← محصول نمونه ← «فاکتور تومانی آزمایشی» ← «واریز کردم (آزمایشی)».",
       "به فرم با TEST جواب بده. بعد از «🧾 رسیدهای آزمایشی» رسید را بررسی کن و نتیجه را در «سفارش‌های من» ببین.",
       "فقط دادهٔ ساختگی بفرست. این میز کار هیچ پرداخت یا سفارش واقعی پگلو انجام نمی‌دهد."
-    ].join("\n\n"),{reply_markup:{
-      keyboard:[[{text:"🛒 خرید محصول"},{text:"📦 سفارش‌های من"}],
-        [{text:"🧾 رسیدهای آزمایشی"},{text:"⚙️ مدیریت آزمایشی"}],[{text:"↩️ خروج از تست"}]],
-      resize_keyboard:true,is_persistent:true
-    }});
+    ].join("\n\n"),{reply_markup:ownerPreviewMenu});
   }
   const text = welcomeText(resolveAppMode(env));
   if (env.ASSETS) {
@@ -1350,6 +1366,7 @@ async function handleMessage(env, message) {
   }
 
   if (text === "📘 راهنمای استفاده") {
+    if(inPrivate&&isOwnerPreview(env,chatId))return sendMessage(env,chatId,ownerPreviewGuide,{reply_markup:ownerPreviewMenu});
     if(sandboxTransferEnabled(env))return sendMessage(env,chatId,"📘 راهنمای نکسورای آزمایشی\nمحصول نمونه را انتخاب کن، فاکتور تومانی بگیر و رسید نمونه ثبت کن یا از موجودی نمونهٔ کیف پول استفاده کن. هیچ وجهی واریز نکن.",{reply_markup:mainMenuMarkup});
     if(fullSandbox(env)) return sendMessage(env,chatId,[
       "📘 راهنمای نکسورا | نسخهٔ آزمایشی",
