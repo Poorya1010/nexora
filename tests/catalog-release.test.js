@@ -9,7 +9,7 @@ const env={APP_MODE:"catalog",LIVE_CATALOG_PUBLIC_APPROVAL:"YES",
   CATALOG_TELEGRAM_WEBHOOK_SECRET:"fixture-webhook-secret-example",CATALOG_TELEGRAM_USERNAME:"NexoraCatalogBot"};
 
 function testSetup(t,extras={}){
-  let now=N,items=0,me=0,fx=0,reply=[],drop=false;
+  let now=N,items=0,me=0,fx=0,reply=[],answers=[],drop=false,servicesOverride=null;
   const e={...env,...extras};
   t.mock.method(globalThis,"fetch",async (u,o)=>{
     const x=new URL(u);
@@ -17,7 +17,7 @@ function testSetup(t,extras={}){
       items++;
       assert.equal(x.pathname,"/api/v1/products");assert.equal(o.method,"GET");assert.equal(o.redirect,"manual");
       assert.equal(o.headers["X-API-Key"],env.LIVE_PAGLU_READONLY_API_KEY);
-      return Response.json({status:"ok",services:[
+      return Response.json({status:"ok",services:servicesOverride??[
         {service_id:"p",name:"One Month [brand] https://untrusted.invalid",available_stock:"1",price:"private-price"},
         {service_id:"zero",name:"Sold out",available_stock:0},
         {service_id:"unknown",name:"Unknown",available_stock:null},
@@ -36,13 +36,14 @@ function testSetup(t,extras={}){
     const method=x.pathname.split("/").at(-1);
     assert.ok(["getMe","answerCallbackQuery","sendMessage"].includes(method));
     if(method==="getMe")me++;
+    if(method==="answerCallbackQuery")answers.push(JSON.parse(o.body));
     if(method==="sendMessage"){if(drop){drop=false;return Response.json({ok:false},{status:503});} reply.push(JSON.parse(o.body));}
     return Response.json({ok:true,result:method==="getMe"?{username:e.fakeBot??env.CATALOG_TELEGRAM_USERNAME,is_bot:true}:{message_id:reply.length}});
   });
   const w=createCatalogWorker({now:()=>now});
   const webhook=(update,{override=e,auth=e.CATALOG_TELEGRAM_WEBHOOK_SECRET}={})=>w.fetch(new Request("https://catalog.invalid/telegram/webhook",{method:"POST",headers:{"X-Telegram-Bot-Api-Secret-Token":auth},body:JSON.stringify(update)}),override);
   const privateMsg=(id,text="/catalog",chat={id:1,type:"private"})=>({update_id:id,message:{text,chat,from:{id:1}}});
-  return {e,w,webhook,privateMsg,reply,dropNext:()=>{drop=true;},fxCount:()=>fx,counts:()=>[me,items],advance:x=>{now+=x;}};
+  return {e,w,webhook,privateMsg,reply,answers,setProducts:x=>{servicesOverride=x;},dropNext:()=>{drop=true;},fxCount:()=>fx,counts:()=>[me,items],advance:x=>{now+=x;}};
 }
 test("dedicated catalog reads Paglu once, displays available/zero/unknown, and cannot order",async t=>{
   const f=testSetup(t);
@@ -142,4 +143,49 @@ test("transient catalog send failure allows the same Telegram update to retry",a
   assert.equal((await f.webhook(f.privateMsg(1,"/start"))).status,503);
   assert.equal((await f.webhook(f.privateMsg(1,"/start"))).status,200);
   assert.equal(f.reply.length,1);
+});
+
+test("a previous product button stays accurate when refreshed stock and ordering change",async t=>{
+  const f=testSetup(t);
+  const tap=(id,data)=>f.webhook({update_id:id,callback_query:{id:"q-"+id,data,from:{id:1},message:{chat:{id:1,type:"private"}}}});
+  await f.webhook(f.privateMsg(1));
+  const card=f.reply[0].reply_markup.inline_keyboard[0][0].callback_data;
+  assert.match(card,/^nxc:product:[a-f0-9]{24}$/);
+  f.setProducts([{service_id:"zero",name:"Now In Stock",available_stock:5},
+    {service_id:"p",name:"One Month",available_stock:0}]);
+  f.advance(121000);
+  await tap(2,card);
+  assert.match(f.reply.at(-1).text,/One Month/);
+  assert.match(f.reply.at(-1).text,/ناموجود/);
+  assert.doesNotMatch(f.reply.at(-1).text,/Now In Stock/);
+  f.setProducts([{service_id:"new-id",name:"One Month",available_stock:5}]);
+  f.advance(121000);
+  await tap(3,card);
+  assert.match(f.reply.at(-1).text,/فهرست محصولات تغییر کرده/);
+  assert.doesNotMatch(f.reply.at(-1).text,/جزئیات محصول/);
+});
+
+test("rate-limited navigation gets a bounded retry message without calling the supplier",async t=>{
+  const f=testSetup(t);
+  const tap=(id,data)=>f.webhook({update_id:id,callback_query:{id:"q-"+id,data,from:{id:1},message:{chat:{id:1,type:"private"}}}});
+  for(let i=1;i<=12;i++)await f.webhook(f.privateMsg(i,"/start"));
+  assert.equal(await (await tap(13,"nxc:0")).text(),"limited");
+  assert.equal(await (await tap(14,"nxc:0")).text(),"limited");
+  assert.equal(f.answers.length,1);
+  assert.match(f.answers[0].text,/کمی بعد/);
+  assert.deepEqual(f.counts(),[1,0]);
+  assert.equal(f.reply.length,12);
+});
+
+test("only the verified owner gets feedback when the approved rehearsal is missing its binding",async t=>{
+  const f=testSetup(t,{CATALOG_OPERATOR_TELEGRAM_ID:"1",CATALOG_PREVIEW_OWNER_TELEGRAM_ID:"1",CATALOG_PREVIEW_SANDBOX_APPROVED:"YES"});
+  assert.equal((await f.webhook(f.privateMsg(1,"/preview"))).status,200);
+  assert.match(f.reply.at(-1).text,/محیط آزمایشی فعلاً در دسترس نیست/);
+  const outsider=f.privateMsg(2,"/preview",{id:2,type:"private"}); outsider.message.from.id=2;
+  assert.equal((await f.webhook(outsider)).status,200);
+  assert.doesNotMatch(f.reply.at(-1).text,/محیط آزمایشی فعلاً در دسترس نیست/);
+  assert.equal((await f.webhook({update_id:3,callback_query:{id:"old-owner-entry",data:"nxa:preview",from:{id:1},
+    message:{chat:{id:1,type:"private"}}}})).status,200);
+  assert.match(f.reply.at(-1).text,/محیط آزمایشی فعلاً در دسترس نیست/);
+  assert.deepEqual(f.counts(),[1,0]);
 });

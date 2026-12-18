@@ -2,7 +2,7 @@ import { parseTransferTrackingCommand,transferTrackingLabel } from "../core/tran
 import { answerCallbackQuery,sendProtectedMessage } from "../integrations/telegram.js";
 import { countFa } from "./brand.js";
 import { plainText } from "./catalog-view.js";
-import { sandboxTransferEnabled } from "./transfer-checkout.js";
+import { sandboxTransferEnabled,transferMockDeliveryCode } from "./transfer-checkout.js";
 const ID=/^transfer_[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const PAGE=5;
 const own=(c,id)=>c?.type==="private"&&Number.isSafeInteger(id)&&id>0&&String(c.id)===String(id);
@@ -81,6 +81,11 @@ async function showBuyerTransferOrder(env,c,r){
   if(v.upload)rows.push([button(v.late?"📎 ثبت رسید دیرهنگام برای بررسی":"📎 ثبت رسید نمونه","trx:upload:"+r.id)]);
   rows.push([button("وضعیت رسید و پیام‌ها","trx:status:"+r.id)]);
   rows.push([button("↻ تازه‌سازی","xtoh:item:"+r.id),button("‹ سفارش‌های من","xtoh:list:0")]);
-  await sendProtectedMessage(env,c.id,[title,row(r,v),"قدم بعدی: "+v.next,sample].join("\n\n"),{reply_markup:{inline_keyboard:rows}});
+  // Recover the same synthetic code on demand; never resend a notification or
+  // reveal it for an unpaid, failed, refunded, or wallet-top-up record.
+  const code=ID.test(r.id)&&r.product_id!=="NXW_TOPUP"&&r.fulfillment==="fulfilled_mock"&&
+    (r.wallet_state==="fulfilled" || (!r.wallet_state&&r.settlement==="approved"))
+    ? "کد ساختگی: "+transferMockDeliveryCode(r.id) : null;
+  await sendProtectedMessage(env,c.id,[title,row(r,v),code,"قدم بعدی: "+v.next,sample].filter(Boolean).join("\n\n"),{reply_markup:{inline_keyboard:rows}});
   return true;
 }

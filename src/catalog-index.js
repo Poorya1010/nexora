@@ -30,7 +30,7 @@ const buttons=(rows)=>({link_preview_options:{is_disabled:true},reply_markup:{in
 const stockLine=(stock)=>stock===null?"⚪ موجودی گزارش نشده":stock===0?"🔴 ناموجود":"🟢 موجود: "+countFa(stock);
 const productLabel=(p)=>[p.stock===null?"⚪":p.stock===0?"🔴":"🟢",Array.from(p.name).slice(0,40).join("")+(Array.from(p.name).length>40?"…":"")].join(" ");
 async function selectionKey(products){
-  const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(products)));
+  const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(products.map(({name,stock})=>({name,stock})))));
   return Array.from(new Uint8Array(b).slice(0,8),n=>n.toString(16).padStart(2,"0")).join("");
 }
 
@@ -142,24 +142,49 @@ export function createCatalogWorker({catalogFetch=fetchLivePagluCatalog,now=Date
     if(m?.chat?.type!=="private"||!Number.isSafeInteger(who?.id)||who.id<1||m.chat.id!==who.id||who.is_bot)return text("ignored");
     const p=q?/^nxc:(0|[1-9]\d{0,2})$/.exec(q.data??""):null;
     const message=String(m?.text??"").trim();
-    const card=q?/^nxc:item:([a-f0-9]{16}):(0|[1-9]\d{0,3})$/.exec(q.data??""):null;
+    const card=q?/^nxc:product:([a-f0-9]{24})$/.exec(q.data??""):null;
+    const legacyCard=q?/^nxc:item:([a-f0-9]{16}):(0|[1-9]\d{0,3})$/.exec(q.data??""):null;
     const homeRequest=q?.data==="nxc:home"||(!q&&(message===HOME||/^\/start(?:@[\w]+)?(?:\s|$)/i.test(message)));
     const helpRequest=q?.data==="nxc:help"||(!q&&(message===HELP||/^\/help(?:@[\w]+)?$/i.test(message)));
-    const browseRequest=!!p||!!card||(!q&&(message===PRODUCTS||/^\/catalog(?:@[\w]+)?$/i.test(message)));
+    const browseRequest=!!p||!!card||!!legacyCard||(!q&&(message===PRODUCTS||/^\/catalog(?:@[\w]+)?$/i.test(message)));
     const adminId=e.CATALOG_OPERATOR_TELEGRAM_ID;
     const operator=typeof adminId==="string"&&/^[1-9]\d{0,15}$/.test(adminId)&&String(who.id)===adminId;
     const adminCmd=q?q.data===STATUS_CB:message==="⚙️ مدیریت"||/^\/(?:admin|catalogstatus)(?:@[\w]+)?$/i.test(message);
     if(adminCmd&&!operator)return text("ignored");
     const demo=bridge.enabled(e,who);
+    const previewCommand=/^\/preview(?:@([A-Za-z0-9_]+))?$/i.exec(message);
+    const previewRequested=q ? q.data==="nxa:preview" :
+      message==="🧪 نسخهٔ آزمایشی"||Boolean(previewCommand&&(!previewCommand[1]||previewCommand[1].toLowerCase()===cfg.username));
+    const unavailablePreview=previewRequested&&!demo&&operator&&e.CATALOG_PREVIEW_SANDBOX_APPROVED==="YES"&&
+      e.CATALOG_PREVIEW_OWNER_TELEGRAM_ID===adminId;
     const enter=demo&&(q?.data==="nxa:preview"||(!q&&message==="🧪 نسخهٔ آزمایشی"));
     const exit=demo&&(q?.data==="nxa:previewoff"||(!q&&message==="خروج از تست"));
-    if(q&&!browseRequest&&!adminCmd&&!homeRequest&&!helpRequest&&!demo)return text("ignored");
-    if(!allow(who.id,demo?45:12))return text("limited");
+    if(q&&!browseRequest&&!adminCmd&&!homeRequest&&!helpRequest&&!demo&&!unavailablePreview)return text("ignored");
+    if(!allow(who.id,demo?45:12)){
+      const bucket=buckets.get(who.id),t=now();
+      // One lightweight acknowledgment per short interval, without lifting the
+      // browse limit or making provider requests for throttled taps.
+      if(bucket&&typeof q?.id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(q.id)&&
+          identity?.ok&&identity.key===e.CATALOG_TELEGRAM_BOT_TOKEN&&identity.expected===cfg.username&&
+          freshClock(identity.at,t,30*60_000)&&!freshClock(bucket.noticeAt,t,8_000)){
+        bucket.noticeAt=t;
+        await answerCallbackQuery({TELEGRAM_BOT_TOKEN:e.CATALOG_TELEGRAM_BOT_TOKEN},q.id,
+          "درخواست‌ها زیاد شد؛ کمی بعد دوباره امتحان کن.").catch(()=>{});
+      }
+      return text("limited");
+    }
     if(!await checkIdentity(e,cfg.username))return text("identity unavailable",503);
     if(handled.has(upd.update_id))return text("duplicate");
     handled.set(upd.update_id,now());
     while(handled.size>MAX_UPDATES)handled.delete(handled.keys().next().value);
     const botEnv={TELEGRAM_BOT_TOKEN:e.CATALOG_TELEGRAM_BOT_TOKEN};
+    if(unavailablePreview){
+      if(q?.id)await answerCallbackQuery(botEnv,q.id).catch(()=>{});
+      try{
+        await sendProtectedMessage(botEnv,who.id,"🧪 محیط آزمایشی فعلاً در دسترس نیست. کاتالوگ فقط برای مشاهده باز است و سفارش واقعی ثبت نمی‌شود.");
+      }catch{handled.delete(upd.update_id);return text("preview reply unavailable",503);}
+      return text("ok");
+    }
     if(demo){
       const onExit=async()=>{
         if(q?.id)await answerCallbackQuery(botEnv,q.id).catch(()=>{});
@@ -196,16 +221,22 @@ export function createCatalogWorker({catalogFetch=fetchLivePagluCatalog,now=Date
     let products;
     try{products=await items(e);}catch{}
     if(!products)return reply("⚪ موجودی تازه از تأمین‌کننده تأیید نشد. کمی بعد دوباره امتحان کن.",buttons([[B("🔄 تلاش دوباره","nxc:0"),B(HOME,"nxc:home")]]));
-    const key=products.length?await selectionKey(products):"";
     const size=6,pages=Math.max(1,Math.ceil(products.length/size));
-    if(card){
-      const j=Number(card[2]),item=products[j];
-      if(!item||card[1]!==key)return reply("فهرست محصولات تغییر کرده. دوباره از فهرست انتخاب کن.",buttons([[B(PRODUCTS,"nxc:0"),B(HOME,"nxc:home")]]));
+    if(card||legacyCard){
+      let j=-1;
+      if(card){
+        const first=products.findIndex(x=>x.handle===card[1]);
+        if(first>=0&&products.findLastIndex(x=>x.handle===card[1])===first)j=first;
+      }else if(legacyCard[1]===await selectionKey(products)){
+        j=Number(legacyCard[2]);
+      }
+      const item=products[j];
+      if(!item)return reply("فهرست محصولات تغییر کرده. دوباره از فهرست انتخاب کن.",buttons([[B(PRODUCTS,"nxc:0"),B(HOME,"nxc:home")]]));
       return reply("✦ جزئیات محصول\n\n"+item.name+"\n"+stockLine(item.stock)+"\n\nموجودی ممکن است تا دو دقیقه پیش بررسی شده باشد. قیمت و خرید در این نسخه فعال نیست.",buttons([[B("‹ برگشت به فهرست","nxc:"+Math.floor(j/size)),B(HOME,"nxc:home")]]));
     }
     const i=Math.min(p?Number(p[1]):0,pages-1),start=i*size;
     const nav=[...(i>0?[B("‹ قبلی","nxc:"+(i-1))]:[]),...(i+1<pages?[B("بعدی ›","nxc:"+(i+1))]:[])];
-    const tiles=products.slice(start,start+size).map((item,offset)=>[B(productLabel(item),"nxc:item:"+key+":"+(start+offset))]);
+    const tiles=products.slice(start,start+size).map(item=>[B(productLabel(item),"nxc:product:"+item.handle)]);
     return reply(["🛍️ محصولات نکسورا","صفحهٔ "+countFa(i+1)+" از "+countFa(pages),
       tiles.length?"روی نام محصول بزن تا جزئیات و موجودی‌اش را ببینی.\n🟢 موجود · 🔴 ناموجود · ⚪ نامشخص":"هیچ محصولی برای نمایش برنگشت."
     ].join("\n\n"),buttons([...tiles,...(nav.length?[nav]:[]),[B("نمایش دوباره","nxc:"+i),B(HOME,"nxc:home")]]));

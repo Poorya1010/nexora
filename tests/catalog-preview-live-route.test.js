@@ -20,7 +20,7 @@ test("main bot serves the public catalog and private fixture menu with the real 
     CATALOG_TELEGRAM_BOT_TOKEN:"1234567:fixture-catalog_token-example",CATALOG_TELEGRAM_WEBHOOK_SECRET:"fixture-webhook-secret-example",
     CATALOG_TELEGRAM_USERNAME:"NexoraCatalogBot",CATALOG_OPERATOR_TELEGRAM_ID:"2",
     CATALOG_PREVIEW_SANDBOX_APPROVED:"YES",CATALOG_PREVIEW_OWNER_TELEGRAM_ID:"2",CATALOG_PREVIEW_DB:DB};
-  let supplierReads=0;
+  let supplierReads=0, failedDeliveryNotices=0;
   t.mock.method(globalThis,"fetch",async (u,o)=>{
     const x=new URL(u);
     if(x.hostname==="lootpaglu.in"){
@@ -32,6 +32,10 @@ test("main bot serves the public catalog and private fixture menu with the real 
     const method=x.pathname.split("/").at(-1);
     assert.ok(["getMe","answerCallbackQuery","sendMessage"].includes(method),method);
     const body=JSON.parse(o.body);
+    if(method==="sendMessage"&&body.text?.includes("رسید نمونه تأیید شد و تحویل آزمایشی انجام شد.")&&body.text?.includes("NEXORA-MOCK-")){
+      failedDeliveryNotices++;
+      return Response.json({ok:false},{status:503});
+    }
     if(method==="sendMessage")calls.push(body);
     return Response.json({ok:true,result:method==="getMe"?{username:env.CATALOG_TELEGRAM_USERNAME,is_bot:true}:{message_id:calls.length}});
   });
@@ -83,6 +87,8 @@ test("main bot serves the public catalog and private fixture menu with the real 
   assert.equal((await req(callback(12,finish.callback_data))).status,200);
   assert.equal(sql.prepare("SELECT status FROM sandbox_transfer_reviews").get().status,"approved");
   assert.equal(sql.prepare("SELECT status FROM sandbox_transfer_orders").get().status,"fulfilled_mock");
+  assert.equal(failedDeliveryNotices,1);
+  assert.equal(sql.prepare("SELECT delivery_notified_at FROM sandbox_transfer_orders").get().delivery_notified_at,null);
   assert.equal(supplierReads,0);
   assert.equal((await req(msg(13,2,"⚙️ مدیریت آزمایشی"))).status,200);
   assert.match(JSON.stringify(calls.at(-1)),/pkgadm:|dos:|trx:/);
@@ -118,6 +124,8 @@ test("main bot serves the public catalog and private fixture menu with the real 
   assert.equal((await req(msg(21,2,"پیگیری ۱"))).status,200);
   assert.match(calls.at(-1).text,/کد پیگیری: 1/);
   assert.match(calls.at(-1).text,/تحویل آزمایشی انجام شد/);
+  assert.ok(calls.at(-1).text.includes("کد ساختگی: NEXORA-MOCK-"+order.id.slice(-12)));
+  assert.equal(failedDeliveryNotices,1,"viewing the code must not retry the delivery notice");
   assert.doesNotMatch(calls.at(-1).text,/transfer_/);
   assert.equal((await req(callback(22,"trx:status:"+order.id))).status,200);
   assert.match(calls.at(-1).text,/کد پیگیری: 1/);
