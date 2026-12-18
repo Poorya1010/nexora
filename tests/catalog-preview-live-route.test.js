@@ -46,16 +46,17 @@ test("main bot serves the public catalog and private fixture menu with the real 
   assert.equal(sql.prepare("SELECT COUNT(*) n FROM users").get().n,0);
   assert.equal((await req(msg(2,2,"/start"))).status,200);
   assert.match(JSON.stringify(calls.at(-1)),/نسخهٔ آزمایشی/);
+  const beforeRehearsal=calls.length;
   assert.equal((await req(msg(3,2,"🧪 نسخهٔ آزمایشی"))).status,200);
   assert.match(calls.at(-1).text,/محیط آزمایشی|نسخهٔ آزمایشی/);
-  assert.equal(calls.at(-1).protect_content,true);
+  assert.equal(calls.at(-1).protect_content,false);
   assert.match(JSON.stringify(calls.at(-1)),/سفارش‌های من/);
   assert.match(JSON.stringify(calls.at(-1).reply_markup),/رسیدهای آزمایشی/);
   assert.match(JSON.stringify(calls.at(-1).reply_markup),/مدیریت آزمایشی/);
   assert.doesNotMatch(JSON.stringify(calls.at(-1).reply_markup),/API من|عضویت در کانال/);
   assert.ok(!sql.prepare("SELECT username,first_name FROM users WHERE telegram_id='2'").get()?.first_name?.includes("never-store"));
   assert.equal((await req(msg(4,2,"🛒 خرید محصول"))).status,200);
-  assert.equal(calls.at(-1).protect_content,true);
+  assert.equal(calls.at(-1).protect_content,false);
   assert.match(JSON.stringify(calls.at(-1)),/product:DEMO_MUSIC_1M/);
   assert.equal((await req(callback(5,"product:DEMO_MUSIC_1M"))).status,200);
   assert.match(JSON.stringify(calls.at(-1)),/xpay:open:DEMO_MUSIC_1M/);
@@ -83,6 +84,8 @@ test("main bot serves the public catalog and private fixture menu with the real 
   assert.equal(supplierReads,0);
   assert.equal((await req(msg(13,2,"⚙️ مدیریت آزمایشی"))).status,200);
   assert.match(JSON.stringify(calls.at(-1)),/pkgadm:|dos:|trx:/);
+  assert.ok(calls.slice(beforeRehearsal).length>4);
+  assert.ok(calls.slice(beforeRehearsal).every(m=>m.chat_id===2&&m.protect_content===false));
   assert.equal((await req(msg(14,2,"خروج از تست"))).status,200);
   assert.match(calls.at(-1).text,/کاتالوگ فقط برای مشاهده/);
   assert.equal((await req(msg(15,9,"/catalog"))).status,200);
