@@ -67,7 +67,7 @@ function messageActor(from, owner) {
 const utf8 = s => new TextEncoder().encode(s).length;
 const catalogCommand = /^(?:\/start(?:@[a-z0-9_]+)?(?:\s|$)|\/(?:help|catalog|admin|catalogstatus)(?:@[a-z0-9_]+)?$)/i;
 const catalogLabels = new Set(["🏠 صفحه اصلی","🛍️ محصولات","ℹ️ راهنمای خرید","⚙️ مدیریت"]);
-const previewLabels = new Set(["🛒 خرید محصول","💰 کیف پول من","📦 سفارش‌های من","🎫 پشتیبانی","🎁 دعوت و کسب اعتبار","📘 راهنمای استفاده","⚙️ مدیریت آزمایشی"]);
+const previewLabels = new Set(["🛒 خرید محصول","💰 کیف پول من","📦 سفارش‌های من","🎫 پشتیبانی","🎁 دعوت و کسب اعتبار","📘 راهنمای استفاده","⚙️ مدیریت آزمایشی","🧾 رسیدهای آزمایشی"]);
 const previewCommand = /^\/(?:previewadmin|search|wallet|paysupport|maintenance|producthelp|addproduct|editproduct|hideproduct|showproduct|setmargin|tickets?|closeticket|transferreviews)(?:\s|$)/i;
 const previewCallback = /^(?:admin|at|buy|catalog|catx|cp|dack|dos|membership|orders|p7f|pkgadm|product|products|receipt|support|trx|twv|w|w7|wallet|xpay|xtoh):[a-z0-9_:.-]{1,61}$/i;
 const blockedCallback = /^(?:w7:resend|pkgadm:ann:|p7f:manual|p7f:deliver|admin:manualorder|admin:emoji|dos:refund)/i;
@@ -197,6 +197,7 @@ export function createCatalogSandboxBridge({sandboxFetch,now=Date.now}={}) {
         from:{id:to.from.id,is_bot:true},text:to.text
       };
       const start=wantsEnter?"/start":
+        plain==="🧾 رسیدهای آزمایشی"?"/transferreviews":
         (plain==="⚙️ مدیریت آزمایشی"||controlCommand(plain,"previewadmin",username))?"/admin":plain;
       const delegated=q&&!wantsEnter ? { callback_query:{
         id:q.id,data,from:{id:Number(owner),is_bot:false,first_name:"اپراتور آزمایشی"},

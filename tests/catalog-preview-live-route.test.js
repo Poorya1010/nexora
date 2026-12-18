@@ -49,7 +49,10 @@ test("main bot serves the public catalog and private fixture menu with the real 
   assert.equal((await req(msg(3,2,"🧪 نسخهٔ آزمایشی"))).status,200);
   assert.match(calls.at(-1).text,/محیط آزمایشی|نسخهٔ آزمایشی/);
   assert.equal(calls.at(-1).protect_content,true);
-  assert.match(JSON.stringify(calls.at(-1)),/سفارش‌های من|کیف پول من/);
+  assert.match(JSON.stringify(calls.at(-1)),/سفارش‌های من/);
+  assert.match(JSON.stringify(calls.at(-1).reply_markup),/رسیدهای آزمایشی/);
+  assert.match(JSON.stringify(calls.at(-1).reply_markup),/مدیریت آزمایشی/);
+  assert.doesNotMatch(JSON.stringify(calls.at(-1).reply_markup),/API من|عضویت در کانال/);
   assert.ok(!sql.prepare("SELECT username,first_name FROM users WHERE telegram_id='2'").get()?.first_name?.includes("never-store"));
   assert.equal((await req(msg(4,2,"🛒 خرید محصول"))).status,200);
   assert.equal(calls.at(-1).protect_content,true);
@@ -84,5 +87,11 @@ test("main bot serves the public catalog and private fixture menu with the real 
   assert.match(calls.at(-1).text,/کاتالوگ فقط برای مشاهده/);
   assert.equal((await req(msg(15,9,"/catalog"))).status,200);
   assert.match(JSON.stringify(calls.at(-1)),/Provider fixture/);
+  assert.equal(supplierReads,1);
+  assert.equal((await req(msg(16,2,"🧾 رسیدهای آزمایشی"))).status,200);
+  assert.doesNotMatch(JSON.stringify(calls.at(-1)),/کارت‌به‌کارت آزمایشی/);
+  assert.equal((await req(msg(17,2,"/preview"))).status,200);
+  assert.equal((await req(msg(18,2,"🧾 رسیدهای آزمایشی"))).status,200);
+  assert.match(JSON.stringify(calls.at(-1)),/رسید|پرونده/);
   assert.equal(supplierReads,1);
 });
